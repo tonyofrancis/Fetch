@@ -22,20 +22,20 @@ data class FileRequest(val type: Int = TYPE_INVALID,
 
     val toJsonString: String
         get() {
-            val builder = StringBuilder()
-                    .append('{')
-                    .append("\"Type\":").append(type).append(',')
-                    .append("\"FileResourceId\":").append("\"$fileResourceId\"").append(',')
-                    .append("\"Range-Start\":").append(rangeStart).append(',')
-                    .append("\"Range-End\":").append(rangeEnd).append(',')
-                    .append("\"Authorization\":").append("\"$authorization\"").append(',')
-                    .append("\"Client\":").append("\"$client\"").append(',')
-                    .append("\"Extras\":").append(extras.toJSONString()).append(',')
-                    .append("\"Page\":").append(page).append(',')
-                    .append("\"Size\":").append(size).append(',')
-                    .append("\"Persist-Connection\":").append(persistConnection)
-                    .append('}')
-            return builder.toString()
+            // Built with JSONObject so values are escaped. String concatenation broke on ids, tokens or
+            // names containing quotes or backslashes.
+            return org.json.JSONObject()
+                    .put(FIELD_TYPE, type)
+                    .put(FIELD_FILE_RESOURCE_ID, fileResourceId)
+                    .put(FIELD_RANGE_START, rangeStart)
+                    .put(FIELD_RANGE_END, rangeEnd)
+                    .put(FIELD_AUTHORIZATION, authorization)
+                    .put(FIELD_CLIENT, client)
+                    .put(FIELD_EXTRAS, org.json.JSONObject(extras.toJSONString()))
+                    .put(FIELD_PAGE, page)
+                    .put(FIELD_SIZE, size)
+                    .put(FIELD_PERSIST_CONNECTION, persistConnection)
+                    .toString()
         }
 
     override fun writeToParcel(dest: Parcel, flags: Int) {

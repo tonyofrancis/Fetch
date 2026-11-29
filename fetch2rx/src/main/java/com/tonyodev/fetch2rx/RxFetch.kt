@@ -76,6 +76,18 @@ interface RxFetch {
      * */
     fun pause(ids: List<Int>): Convertible<List<Download>>
 
+    /** Pauses all queued and downloading downloads in this namespace.
+     * @throws FetchException if this instance of Fetch has been closed.
+     * @return Convertible with the downloads that were paused.
+     * */
+    fun pauseAll(): Convertible<List<Download>>
+
+    /** Resumes all paused downloads in this namespace.
+     * @throws FetchException if this instance of Fetch has been closed.
+     * @return Convertible with the downloads that were resumed.
+     * */
+    fun resumeAll(): Convertible<List<Download>>
+
     /** Pause a queued or downloading download.
      * @param id id of download to be paused.
      * @throws FetchException if this instance of Fetch has been closed.
@@ -364,6 +376,14 @@ interface RxFetch {
      * @return Convertible with results.
      * */
     fun getDownloadsWithStatus(status: Status): Convertible<List<Download>>
+
+    /**
+     * Gets all downloads with any of the given statuses.
+     * @param statuses Statuses to query.
+     * @throws FetchException if this instance of Fetch has been closed.
+     * @return Convertible with results.
+     * */
+    fun getDownloadsWithStatus(statuses: List<Status>): Convertible<List<Download>>
 
     /**
      * Gets all downloads in a specific group with a specific status.

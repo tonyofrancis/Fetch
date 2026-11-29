@@ -109,6 +109,7 @@ open class DownloadInfo : Download {
             request.downloadOnEnqueue = downloadOnEnqueue
             request.extras = extras
             request.autoRetryMaxAttempts = autoRetryMaxAttempts
+            request.tag = tag
             return request
         }
 

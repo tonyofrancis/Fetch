@@ -94,11 +94,20 @@ interface Fetch {
      * 3. Fetch is already managing a request that is downloading to the request file.
      * @param requests Request List
      * @param func Callback that the enqueued or failed requests will be returned on.
-     *             This callback returns a list with a pair<DpwnloadInfo,Boolean> for each enqueued request.
+     *             This callback returns a list with a pair<DownloadInfo,Boolean> for each enqueued request.
+     * @param func2 Callback that is called if the batch could not be enqueued. Can be null.
      *
      * @throws FetchException if this instance of Fetch has been closed.
      * */
-    fun enqueueBatch(requests: List<Request>, func: Func<List<Pair<DownloadInfo, Boolean>>>?)
+    fun enqueueBatch(requests: List<Request>, func: Func<List<Pair<DownloadInfo, Boolean>>>?, func2: Func<Error>?)
+
+    /**
+     * Same as [enqueueBatch] without an error callback. Failures are only logged.
+     * Prefer the overload that takes func2.
+     * */
+    fun enqueueBatch(requests: List<Request>, func: Func<List<Pair<DownloadInfo, Boolean>>>?) {
+        enqueueBatch(requests, func, null)
+    }
 
 
     /** Pause a queued or downloading download.

@@ -91,11 +91,11 @@ class FetchFileResourceInfoDatabase(context: Context,
             return if (page == -1 && size == -1) {
                 fileResourceInfoDao.get()
             } else {
-                var offset = 0
-                for (i in 0 until page) {
-                    offset += FileResourceInfoDatabase.MAX_PAGE_SIZE
-                }
-                fileResourceInfoDao.getPage(size, offset)
+                // The offset must use the page size actually requested. Using MAX_PAGE_SIZE skipped items
+                // whenever a client asked for smaller pages.
+                val pageSize = if (size <= 0) FileResourceInfoDatabase.MAX_PAGE_SIZE else minOf(size, FileResourceInfoDatabase.MAX_PAGE_SIZE)
+                val offset = maxOf(page, 0) * pageSize
+                fileResourceInfoDao.getPage(pageSize, offset)
             }
         }
     }
@@ -104,17 +104,25 @@ class FetchFileResourceInfoDatabase(context: Context,
         synchronized(lock) {
             throwExceptionIfClosed()
             val fileResources = getAll(page, size)
-            val stringBuilder = StringBuilder("{\"catalog\":[")
-            fileResources.forEachIndexed { index, fileResource ->
-                stringBuilder.append("{\"id\":${fileResource.id},\"name\":\"${fileResource.name}\"," +
-                        "\"length\":${fileResource.length},\"extras\":${fileResource.extras}," +
-                        "\"md5\":\"${fileResource.md5}\"}")
-                if (index != fileResources.size - 1) {
-                    stringBuilder.append(",")
+            // Built with org.json so names with quotes or backslashes don't break the catalog for every client.
+            val catalog = org.json.JSONArray()
+            fileResources.forEach { fileResource ->
+                val extras = try {
+                    org.json.JSONObject(fileResource.extras)
+                } catch (e: Exception) {
+                    org.json.JSONObject()
                 }
+                catalog.put(org.json.JSONObject()
+                        .put("id", fileResource.id)
+                        .put("name", fileResource.name)
+                        .put("length", fileResource.length)
+                        .put("extras", extras)
+                        .put("md5", fileResource.md5))
             }
-            stringBuilder.append("],\"size\":${fileResources.size}}")
-            return stringBuilder.toString()
+            return org.json.JSONObject()
+                    .put("catalog", catalog)
+                    .put("size", fileResources.size)
+                    .toString()
         }
     }
 

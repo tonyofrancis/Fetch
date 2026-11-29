@@ -57,7 +57,9 @@ abstract class FileResolver(context: Context) {
         val fileUri = Uri.parse(fileResource.file)
         return when (fileUri.scheme) {
             "content" -> {
-                val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "w")
+                // Read-only. "w" gave a write-only descriptor (reads failed with EBADF), needed write
+                // permission, and on older Android truncated the shared file.
+                val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "r")
                 if (parcelFileDescriptor == null) {
                     throw FileNotFoundException("$fileUri $FILE_NOT_FOUND")
                 } else {
@@ -66,10 +68,10 @@ abstract class FileResolver(context: Context) {
             }
             "file" -> {
                 val file = File(fileUri.path.toString())
-                if (file.exists() && file.canWrite()) {
+                if (file.exists() && file.canRead()) {
                     createUriInputResourceWrapper(FileInputStream(file), null)
                 } else {
-                    val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "w")
+                    val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "r")
                     if (parcelFileDescriptor == null) {
                         throw FileNotFoundException("$fileUri $FILE_NOT_FOUND")
                     } else {
@@ -105,7 +107,11 @@ abstract class FileResolver(context: Context) {
             }
 
             override fun close() {
-                wrapperFileInputStream.close()
+                try {
+                    wrapperFileInputStream.close()
+                } finally {
+                    wrapperParcelFileDescriptor?.close()
+                }
             }
         }
     }

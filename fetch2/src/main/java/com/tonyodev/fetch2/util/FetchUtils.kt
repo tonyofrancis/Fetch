@@ -171,52 +171,54 @@ fun getSavedDownloadedInfo(id: Int, position: Int, fileTempDir: String): Long {
 }
 
 fun getFileSliceInfo(fileSliceSize: Int, totalBytes: Long): FileSliceInfo {
-    return if (fileSliceSize == DEFAULT_FILE_SLICE_NO_LIMIT_SET) {
-        val fileSizeInMb = totalBytes.toFloat() / 1024F * 1024F
-        val fileSizeInGb = totalBytes.toFloat() / 1024F * 1024F * 1024F
+    val requestedSlices = if (fileSliceSize == DEFAULT_FILE_SLICE_NO_LIMIT_SET) {
         when {
-            fileSizeInGb >= 1F -> {
-                val slices = 6
-                val bytesPerSlice = ceil((totalBytes.toFloat() / slices.toFloat())).toLong()
-                FileSliceInfo(slices, bytesPerSlice)
-            }
-            fileSizeInMb >= 1F -> {
-                val slices = 4
-                val bytesPerSlice = ceil((totalBytes.toFloat() / slices.toFloat())).toLong()
-                FileSliceInfo(slices, bytesPerSlice)
-            }
-            else -> FileSliceInfo(2, totalBytes)
+            totalBytes >= 1024L * 1024L * 1024L -> 6
+            totalBytes >= 1024L * 1024L -> 4
+            else -> 2
         }
     } else {
-        val bytesPerSlice = ceil((totalBytes.toFloat() / fileSliceSize.toFloat())).toLong()
-        return FileSliceInfo(fileSliceSize, bytesPerSlice)
+        fileSliceSize
     }
+    return evenFileSlices(requestedSlices, totalBytes)
+}
+
+/**
+ * Splits [totalBytes] into at most [requestedSlices] contiguous slices, none of them empty.
+ * Uses integer math: float division lost precision and could place later slices past the end of
+ * the file, which servers answer with 416.
+ */
+private fun evenFileSlices(requestedSlices: Int, totalBytes: Long): FileSliceInfo {
+    if (totalBytes <= 1L || requestedSlices <= 1) {
+        return FileSliceInfo(1, maxOf(totalBytes, 0L))
+    }
+    val count = minOf(requestedSlices.toLong(), totalBytes)
+    val bytesPerSlice = (totalBytes + count - 1) / count
+    val nonEmptySlices = ((totalBytes + bytesPerSlice - 1) / bytesPerSlice).toInt()
+    return FileSliceInfo(nonEmptySlices, bytesPerSlice)
 }
 
 fun awaitFinishOrTimeout(allowTimeInMilliseconds: Long, fetchHandler: FetchHandler) {
     if (Thread.currentThread() == Looper.getMainLooper().thread) {
         throw FetchException(AWAIT_CALL_ON_UI_THREAD)
     }
-    var hasAllowedTimeExpired = false
-    val indefinite = allowTimeInMilliseconds == 0L
-    val sleepTime = when {
-        indefinite -> 5000
-        allowTimeInMilliseconds < 1000 -> allowTimeInMilliseconds
-        else -> 1000
-    }
+    // allowTimeInMilliseconds <= 0 means "no time limit" (awaitFinish() passes -1, the docs mention 0).
+    // Before: -1 gave Thread.sleep(-1), which threw and was swallowed, so the loop spun at 100% CPU
+    // querying the database; 0 never returned even after every download had finished.
+    val noTimeLimit = allowTimeInMilliseconds <= 0L
+    val sleepTime = if (noTimeLimit) 1000L else allowTimeInMilliseconds.coerceIn(1L, 1000L)
     val timeStarted = System.currentTimeMillis()
+    var hasAllowedTimeExpired = false
     var pendingCount = fetchHandler.getPendingCount()
-    while (indefinite || (pendingCount > 0 && !hasAllowedTimeExpired)) {
+    while (pendingCount > 0 && !hasAllowedTimeExpired) {
         try {
             Thread.sleep(sleepTime)
-        } catch (_: Exception) {
-
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return
         }
-        hasAllowedTimeExpired = if (allowTimeInMilliseconds == -1L) {
-            false
-        } else {
-            hasAllowedTimeExpired(timeStarted, System.currentTimeMillis(), allowTimeInMilliseconds)
-        }
+        hasAllowedTimeExpired = !noTimeLimit &&
+                hasAllowedTimeExpired(timeStarted, System.currentTimeMillis(), allowTimeInMilliseconds)
         pendingCount = fetchHandler.getPendingCount()
     }
 }

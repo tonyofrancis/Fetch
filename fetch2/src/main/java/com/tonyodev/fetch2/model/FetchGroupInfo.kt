@@ -33,12 +33,13 @@ class FetchGroupInfo(override val id: Int = 0,
         this.downloads = downloads
         if (reason != Reason.DOWNLOAD_BLOCK_UPDATED) {
             FetchModulesBuilder.mainUIHandler.post {
-                synchronized(observerSet) {
-                    observerSet.iterator().forEach {
-                        it.onChanged(downloads, reason)
-                        if (triggerDownload != null) {
-                            it.onChanged(downloads, triggerDownload, reason)
-                        }
+                // Iterate a snapshot: an observer that removes itself in onChanged would otherwise throw
+                // ConcurrentModificationException on the main thread.
+                val observers = synchronized(observerSet) { observerSet.toList() }
+                observers.forEach {
+                    it.onChanged(downloads, reason)
+                    if (triggerDownload != null) {
+                        it.onChanged(downloads, triggerDownload, reason)
                     }
                 }
             }

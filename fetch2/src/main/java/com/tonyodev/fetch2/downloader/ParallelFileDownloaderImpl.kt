@@ -12,6 +12,7 @@ import com.tonyodev.fetch2.provider.NetworkInfoProvider
 import com.tonyodev.fetch2.util.*
 import com.tonyodev.fetch2core.*
 import java.io.*
+import java.net.HttpURLConnection
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.ceil
@@ -166,12 +167,9 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             throwExceptionIfFound()
             if (!isDownloadComplete() && !terminated && !interrupted) {
                 delegate?.saveDownloadProgress(downloadInfo)
-                downloadInfo.etaInMilliSeconds = estimatedTimeRemainingInMilliseconds
-                downloadInfo.downloadedBytesPerSecond = getAverageDownloadedBytesPerSecond()
-                delegate?.onProgress(
-                        download = downloadInfo,
-                        etaInMilliSeconds = downloadInfo.etaInMilliSeconds,
-                        downloadedBytesPerSecond = downloadInfo.downloadedBytesPerSecond)
+                // All slices returned without error but bytes are missing (a slice stream ended early).
+                // Report it instead of leaving the download DOWNLOADING with no worker.
+                throw FetchException(DOWNLOAD_INCOMPLETE)
             } else if (!interrupted && !terminated && isDownloadComplete()) {
                 if (!totalUnknown) {
                     var fileSlicesTotal = 0L
@@ -435,6 +433,20 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                         val file = getFile(getDownloadedInfoFilePath(fileSlice.id, fileSlice.position, fileTempDir))
                         saveRandomAccessFile = RandomAccessFile(file, "rw")
                         downloadResponse = downloader.execute(downloadRequest, interruptMonitor)
+                        val requestedStart = fileSlice.startBytes + fileSlice.downloaded
+                        if (!terminated && !interrupted && downloadResponse?.isSuccessful == true
+                                && requestedStart > 0 && downloadResponse.code != HttpURLConnection.HTTP_PARTIAL) {
+                            // The server ignored the Range header and is sending the body from byte 0.
+                            if (fileSlices.size == 1) {
+                                // Single slice: restart it from the beginning so bytes land at the right offset.
+                                synchronized(lock) {
+                                    downloaded -= fileSlice.downloaded
+                                    fileSlice.downloaded = 0
+                                }
+                            } else {
+                                throw FetchException(RESPONSE_NOT_SUCCESSFUL)
+                            }
+                        }
                         if (!terminated && !interrupted && downloadResponse?.isSuccessful == true) {
                             var reportingStopTime: Long
                             val bufferSize = downloader.getRequestBufferSize(downloadRequest)

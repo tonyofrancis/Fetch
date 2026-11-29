@@ -24,6 +24,7 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     private val lock = Any()
     @Volatile
     private var closed = false
+    private val closedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
 
     override val isClosed: Boolean
         get() {
@@ -175,22 +176,27 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
         }
     }
 
+    /**
+     * Not synchronized on purpose: reads hold the lock while blocked on the socket, so a synchronized close()
+     * could never interrupt them. Closing the socket makes the blocked read throw and release the lock.
+     */
     override fun close() {
+        if (closedFlag.getAndSet(true)) {
+            return
+        }
+        closed = true
+        try {
+            client.close()
+        } catch (_: Exception) {
+        }
         synchronized(lock) {
-            if (!closed) {
-                closed = true
-                try {
-                    dataInput.close()
-                } catch (_: Exception) {
-                }
-                try {
-                    dataOutput.close()
-                } catch (_: Exception) {
-                }
-                try {
-                    client.close()
-                } catch (_: Exception) {
-                }
+            try {
+                if (::dataInput.isInitialized) dataInput.close()
+            } catch (_: Exception) {
+            }
+            try {
+                if (::dataOutput.isInitialized) dataOutput.close()
+            } catch (_: Exception) {
             }
         }
     }
@@ -201,9 +207,8 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
         }
     }
 
-    @Suppress("SENSELESS_COMPARISON")
     private fun throwIfNotConnected() {
-        if (dataInput == null || dataOutput == null) {
+        if (!::dataInput.isInitialized || !::dataOutput.isInitialized) {
             throw Exception("You forgot to call connect before calling this method.")
         }
     }

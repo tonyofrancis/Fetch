@@ -163,7 +163,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onQueued(groupId, download, waitingOnNetwork, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onQueued(groupId, download, waitingOnNetwork, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -258,7 +260,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onCompleted(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onCompleted(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -309,7 +313,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onError(groupId, download, error, throwable, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onError(groupId, download, error, throwable, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -391,7 +397,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onStarted(groupId, download, downloadBlocks, totalBlocks, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onStarted(groupId, download, downloadBlocks, totalBlocks, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -442,7 +450,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onProgress(groupId, download, etaInMilliSeconds, downloadedBytesPerSecond, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onProgress(groupId, download, etaInMilliSeconds, downloadedBytesPerSecond, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -493,7 +503,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onPaused(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onPaused(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -544,7 +556,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onResumed(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onResumed(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -595,7 +609,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onCancelled(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onCancelled(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -646,7 +662,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onRemoved(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onRemoved(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -697,7 +715,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onDeleted(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onDeleted(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -723,6 +743,10 @@ class ListenerCoordinator(val namespace: String,
             fetchGroupListenerMap.clear()
             fetchNotificationManagerList.clear()
             downloadsObserverMap.clear()
+            // clearAll() runs when the namespace is torn down. Quit the notification thread too, or every
+            // getInstance()/close() cycle leaks one live "FetchNotificationsIO" thread.
+            fetchNotificationHandler.removeCallbacksAndMessages(null)
+            fetchNotificationHandler.looper.quitSafely()
         }
     }
 

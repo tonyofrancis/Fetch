@@ -51,9 +51,11 @@ open class OkHttpDownloader @JvmOverloads constructor(
     }
 
     private fun getRedirectedServerRequest(oldRequest: Downloader.ServerRequest, redirectUrl: String): Downloader.ServerRequest {
+        // The new request must go to the redirect target. Keeping the old url re-requested the same
+        // address, got the same redirect, and failed.
         return Downloader.ServerRequest(
                 id = oldRequest.id,
-                url = oldRequest.url,
+                url = redirectUrl,
                 headers = oldRequest.headers,
                 file = oldRequest.file,
                 fileUri = oldRequest.fileUri,
@@ -80,8 +82,10 @@ open class OkHttpDownloader @JvmOverloads constructor(
         if ((code == HttpURLConnection.HTTP_MOVED_TEMP
                         || code == HttpURLConnection.HTTP_MOVED_PERM
                         || code == HttpURLConnection.HTTP_SEE_OTHER) && getHeaderValue(responseHeaders, "Location") != null) {
-            okHttpRequest = onPreClientExecute(client, getRedirectedServerRequest(request,
-                    getHeaderValue(responseHeaders, "Location") ?: ""))
+            val location = getHeaderValue(responseHeaders, "Location") ?: ""
+            // Location may be relative; resolve it against the url that produced the redirect.
+            val redirectUrl = okHttpResponse.request.url.resolve(location)?.toString() ?: location
+            okHttpRequest = onPreClientExecute(client, getRedirectedServerRequest(request, redirectUrl))
             if (okHttpRequest.header("Referer") == null) {
                 val referer = getRefererFromUrl(request.url)
                 okHttpRequest = okHttpRequest.newBuilder()

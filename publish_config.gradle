@@ -1,13 +1,12 @@
-apply plugin: 'maven-publish'
-
+// Publishing for library modules. Each module sets releaseGroupId, releaseArtifactId and releaseVersion in ext.
 afterEvaluate {
     publishing {
         publications {
             release(MavenPublication) {
                 from components.release
-                groupId releaseGroupId
-                artifactId releaseArtifactId
-                version releaseVersion
+                groupId = releaseGroupId
+                artifactId = releaseArtifactId
+                version = releaseVersion
             }
         }
     }

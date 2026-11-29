@@ -1,6 +1,6 @@
 package com.tonyodev.fetchapp;
 
-import androidx.multidex.MultiDexApplication;
+import android.app.Application;
 import com.tonyodev.fetch2.HttpUrlConnectionDownloader;
 import com.tonyodev.fetch2core.Downloader;
 import com.tonyodev.fetch2.Fetch;
@@ -10,7 +10,7 @@ import timber.log.Timber;
 import timber.log.Timber.DebugTree;
 
 
-public class App extends MultiDexApplication {
+public class App extends Application {
     @Override
     public void onCreate() {
         super.onCreate();

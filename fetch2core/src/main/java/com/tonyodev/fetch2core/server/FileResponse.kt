@@ -20,17 +20,16 @@ data class FileResponse(val status: Int = HttpURLConnection.HTTP_UNSUPPORTED_TYP
 
     val toJsonString: String
         get() {
-            val builder = StringBuilder()
-                    .append('{')
-                    .append("\"Status\":").append(status).append(',')
-                    .append("\"Md5\":").append("\"$md5\"").append(',')
-                    .append("\"Connection\":").append(connection).append(',')
-                    .append("\"Date\":").append(date).append(',')
-                    .append("\"Content-Length\":").append(contentLength).append(',')
-                    .append("\"Type\":").append(type).append(',')
-                    .append("\"SessionId\":").append(sessionId)
-                    .append('}')
-            return builder.toString()
+            // SessionId used to be written unquoted, which strict parsers reject and an empty id broke.
+            return org.json.JSONObject()
+                    .put("Status", status)
+                    .put("Md5", md5)
+                    .put("Connection", connection)
+                    .put("Date", date)
+                    .put("Content-Length", contentLength)
+                    .put("Type", type)
+                    .put("SessionId", sessionId)
+                    .toString()
         }
 
 

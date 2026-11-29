@@ -61,6 +61,20 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
 
     override fun execute(request: Downloader.ServerRequest, interruptMonitor: InterruptMonitor): Downloader.Response? {
         val transporter = FetchFileResourceTransporter()
+        try {
+            return executeWithTransporter(transporter, request, interruptMonitor).also {
+                if (it == null) transporter.close()
+            }
+        } catch (e: Exception) {
+            // Without this the connected socket leaked, and the server thread blocked writing to it.
+            transporter.close()
+            throw e
+        }
+    }
+
+    private fun executeWithTransporter(transporter: FetchFileResourceTransporter,
+                                       request: Downloader.ServerRequest,
+                                       interruptMonitor: InterruptMonitor): Downloader.Response? {
         val transporterRequest = onPreClientExecute(transporter, request)
         transporter.connect(transporterRequest.inetSocketAddress)
         transporter.sendFileRequest(transporterRequest.fileRequest)
@@ -69,7 +83,14 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
             val code = serverResponse.status
             val isSuccessful = serverResponse.connection == FileResponse.OPEN_CONNECTION &&
                     serverResponse.type == TYPE_FILE && serverResponse.status == HttpURLConnection.HTTP_PARTIAL
-            val contentLength = serverResponse.contentLength
+            // The server reports the bytes it will send. For an open-ended resume ("bytes=X-") that is the
+            // remainder, but Fetch treats contentLength as the file's total size, so add the offset back.
+            val fileRequest = transporterRequest.fileRequest
+            val contentLength = if (isSuccessful && fileRequest.rangeEnd == -1L && fileRequest.rangeStart > 0L) {
+                fileRequest.rangeStart + serverResponse.contentLength
+            } else {
+                serverResponse.contentLength
+            }
             val inputStream = transporter.getInputStream()
             val errorResponse = if (!isSuccessful) {
                 copyStreamToString(inputStream, false)

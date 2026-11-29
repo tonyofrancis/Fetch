@@ -46,6 +46,12 @@ class NetworkInfoProvider(private val context: Context,
                 override fun onAvailable(network: Network) {
                     notifyNetworkChangeListeners()
                 }
+
+                // Capabilities such as INTERNET, and the switch of the active network, can arrive after
+                // onAvailable. Without this the priority queue could miss the reconnect and stay backed off.
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    notifyNetworkChangeListeners()
+                }
             }
             this.networkCallback = networkCallback
             connectivityManager.registerNetworkCallback(networkRequest, networkCallback)
@@ -120,9 +126,9 @@ class NetworkInfoProvider(private val context: Context,
         get() {
             val url = internetCheckUrl
             return if (url != null) {
+                var connection: HttpURLConnection? = null
                 try {
-                    val urlConnection = URL(url)
-                    val connection = urlConnection.openConnection() as HttpURLConnection
+                    connection = URL(url).openConnection() as HttpURLConnection
                     connection.connectTimeout = 15_000
                     connection.readTimeout = 20_000
                     connection.instanceFollowRedirects = true
@@ -132,6 +138,11 @@ class NetworkInfoProvider(private val context: Context,
                     connection.responseCode != -1
                 } catch (e: Exception) {
                     false
+                } finally {
+                    try {
+                        connection?.disconnect()
+                    } catch (_: Exception) {
+                    }
                 }
             } else {
                 context.isNetworkAvailable()

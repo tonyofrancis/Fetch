@@ -9,7 +9,7 @@ import java.io.File
 internal class DatabaseHelper constructor(context: Context)
     : SQLiteOpenHelper(context, DB_NAME, null, VERSION) {
 
-    private val lock = Object()
+    private val lock = Any()
     private val db: SQLiteDatabase = writableDatabase
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -47,45 +47,46 @@ internal class DatabaseHelper constructor(context: Context)
     fun verifyOK() {
         synchronized(lock) {
             db.beginTransaction()
-            db.execSQL("UPDATE " + TABLE_NAME + " SET " + COLUMN_STATUS + " = ? "
-                    + "WHERE " + COLUMN_STATUS +" = ?",
-                    arrayOf(FetchConst.STATUS_QUEUED,FetchConst.STATUS_DOWNLOADING)
-            )
-            db.setTransactionSuccessful()
-            db.endTransaction()
+            try {
+                db.execSQL("UPDATE " + TABLE_NAME + " SET " + COLUMN_STATUS + " = ? "
+                        + "WHERE " + COLUMN_STATUS + " = ?",
+                        arrayOf<Any>(FetchConst.STATUS_QUEUED, FetchConst.STATUS_DOWNLOADING)
+                )
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
         }
     }
 
     fun clean() {
         synchronized(lock) {
-            val cursor = db.rawQuery("SELECT " + COLUMN_ID + ", " + COLUMN_FILEPATH
+            db.rawQuery("SELECT " + COLUMN_ID + ", " + COLUMN_FILEPATH
                     + " FROM " + TABLE_NAME + " WHERE " + COLUMN_STATUS + " = ?",
-                    arrayOf(FetchConst.STATUS_DONE.toString()))
-
-            if (cursor.count < 1) {
-                cursor.close()
-                return
-            }
-            db.beginTransaction()
-            cursor.moveToFirst()
-            while (!cursor.isAfterLast) {
-                val destinationUri = cursor.getString(cursor.getColumnIndex(COLUMN_FILEPATH))
-                if (destinationUri != null) {
-                    if (!File(destinationUri).exists()) {
-                        val id = cursor.getLong(cursor.getColumnIndex(COLUMN_ID))
-                        db.execSQL(
-                                "UPDATE " + TABLE_NAME + " SET " + COLUMN_STATUS + " = ?,"
-                                + FetchConst.STATUS_ERROR + ", " + COLUMN_ERROR + " = ? "
-                                + "WHERE " + COLUMN_ID + " = ?",
-                                arrayOf(FetchConst.STATUS_ERROR,FetchConst.ERROR_FILE_NOT_FOUND,id)
-                        )
-                    }
+                    arrayOf(FetchConst.STATUS_DONE.toString())).use { cursor ->
+                if (cursor.count < 1) {
+                    return
                 }
-                cursor.moveToNext()
+                val idIndex = cursor.getColumnIndexOrThrow(COLUMN_ID)
+                val fileIndex = cursor.getColumnIndexOrThrow(COLUMN_FILEPATH)
+                db.beginTransaction()
+                try {
+                    while (cursor.moveToNext()) {
+                        val destinationUri = cursor.getString(fileIndex)
+                        if (destinationUri != null && !File(destinationUri).exists()) {
+                            db.execSQL(
+                                    "UPDATE " + TABLE_NAME + " SET " + COLUMN_STATUS + " = ?, "
+                                            + COLUMN_ERROR + " = ? "
+                                            + "WHERE " + COLUMN_ID + " = ?",
+                                    arrayOf<Any>(FetchConst.STATUS_ERROR, FetchConst.ERROR_FILE_NOT_FOUND, cursor.getLong(idIndex))
+                            )
+                        }
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
             }
-            db.setTransactionSuccessful()
-            cursor?.close()
-            db.endTransaction()
         }
     }
 

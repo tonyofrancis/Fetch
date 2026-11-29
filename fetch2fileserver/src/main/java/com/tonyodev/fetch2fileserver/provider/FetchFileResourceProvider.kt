@@ -35,17 +35,29 @@ class FetchFileResourceProvider(private val client: Socket,
     }
     private val sessionId = UUID.randomUUID().toString()
     private var fileResource: FileResource? = null
+    /** True once any response frame went out for the current request. Nothing else may follow it. */
+    @Volatile
+    private var responseSent = false
+    /** True while file or catalog bytes are being streamed. */
+    @Volatile
+    private var transferring = false
+    @Volatile
+    private var finishRequested = false
 
     override fun execute() {
         Thread {
             try {
-                while (persistConnection && !interrupted) {
+                // A blocked read only ends when the socket times out or is closed. The old timeout runnable
+                // just set a flag, so idle or vanished clients held the thread (and the server) forever.
+                client.soTimeout = persistentTimeoutInMillis.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+                while (persistConnection && !interrupted && !finishRequested) {
+                    responseSent = false
                     ioHandler.postDelayed(persistentRunnable, persistentTimeoutInMillis)
                     clientRequest = getFileResourceClientRequest()
                     ioHandler.removeCallbacks(persistentRunnable)
                     val request = clientRequest
                     if (request != null && !interrupted) {
-                        persistConnection = request.persistConnection
+                        persistConnection = request.persistConnection && !finishRequested
                         if (!interrupted && fileResourceProviderDelegate.acceptAuthorization(sessionId, request.authorization, request)) {
                             logger.d("FetchFileServerProvider - ClientRequestAccepted - ${request.toJsonString}")
                             logger.d("FetchFileServerProvider - Client Connected - $client")
@@ -61,6 +73,7 @@ class FetchFileResourceProvider(private val client: Socket,
                                 }
                                 FileRequest.TYPE_CATALOG -> {
                                     if (!interrupted) {
+                                        transferring = true
                                         val catalog = fileResourceProviderDelegate.getCatalog(request.page, request.size)
                                         val data = catalog.toByteArray(Charsets.UTF_8)
                                         if (!interrupted) {
@@ -68,6 +81,7 @@ class FetchFileResourceProvider(private val client: Socket,
                                             sendCatalogResponse(contentLength, getMd5String(data))
                                             transporter.sendRawBytes(data, request.rangeStart.toInt(), contentLength.toInt())
                                         }
+                                        transferring = false
                                     }
                                 }
                                 FileRequest.TYPE_FILE -> {
@@ -88,6 +102,7 @@ class FetchFileResourceProvider(private val client: Socket,
                                                 }
                                             }
                                             if (!interrupted) {
+                                                transferring = true
                                                 var reportingStopTime: Long
                                                 val byteArray = ByteArray(FileResourceTransporter.BUFFER_SIZE)
                                                 val contentLength = (if (request.rangeEnd == -1L) fileResource.length else request.rangeEnd) - request.rangeStart
@@ -123,6 +138,7 @@ class FetchFileResourceProvider(private val client: Socket,
                                                     fileResourceProviderDelegate.onProgress(sessionId, request, fileResource, 100)
                                                     fileResourceProviderDelegate.onComplete(sessionId, request, fileResource)
                                                 }
+                                                transferring = false
                                             }
                                             cleanFileStreams()
                                         } else {
@@ -163,13 +179,9 @@ class FetchFileResourceProvider(private val client: Socket,
                     fileResourceProviderDelegate.onError(sessionId, request, fileResource, e)
                 }
             } finally {
-                if (interrupted) {
-                    try {
-                        sendInvalidResponse(HttpURLConnection.HTTP_INTERNAL_ERROR)
-                    } catch (e: Exception) {
-                        logger.e("FetchFileServerProvider - ${e.message}")
-                    }
-                }
+                // No closing frame here. If a file or catalog was being streamed, a JSON error frame would be
+                // read by the client as file bytes and corrupt the download. Closing the socket is the signal.
+                transferring = false
                 ioHandler.removeCallbacks(persistentRunnable)
                 transporter.close()
                 cleanFileStreams()
@@ -207,6 +219,11 @@ class FetchFileResourceProvider(private val client: Socket,
         return null
     }
 
+    private fun sendResponse(response: FileResponse) {
+        responseSent = true
+        transporter.sendFileResponse(response)
+    }
+
     private fun sendPingResponse() {
         val response = FileResponse(status = HttpURLConnection.HTTP_OK,
                 type = FileRequest.TYPE_PING,
@@ -214,17 +231,20 @@ class FetchFileResourceProvider(private val client: Socket,
                 date = Date().time,
                 contentLength = 0,
                 sessionId = sessionId)
-        transporter.sendFileResponse(response)
+        sendResponse(response)
     }
 
+    /** Sends an error frame only if nothing has been sent for this request, then ends the connection. */
     private fun sendInvalidResponse(status: Int) {
-        val response = FileResponse(status = status,
-                type = FileRequest.TYPE_INVALID,
-                connection = CLOSE_CONNECTION,
-                date = Date().time,
-                contentLength = 0,
-                sessionId = sessionId)
-        transporter.sendFileResponse(response)
+        if (!responseSent && !transporter.isClosed) {
+            val response = FileResponse(status = status,
+                    type = FileRequest.TYPE_INVALID,
+                    connection = CLOSE_CONNECTION,
+                    date = Date().time,
+                    contentLength = 0,
+                    sessionId = sessionId)
+            sendResponse(response)
+        }
         interrupted = true
     }
 
@@ -236,7 +256,7 @@ class FetchFileResourceProvider(private val client: Socket,
                 contentLength = contentLength,
                 md5 = md5,
                 sessionId = sessionId)
-        transporter.sendFileResponse(response)
+        sendResponse(response)
     }
 
     private fun sendFileResourceResponse(contentLength: Long, md5: String) {
@@ -247,12 +267,24 @@ class FetchFileResourceProvider(private val client: Socket,
                 contentLength = contentLength,
                 md5 = md5,
                 sessionId = sessionId)
-        transporter.sendFileResponse(response)
+        sendResponse(response)
     }
 
     override fun interrupt() {
         synchronized(lock) {
             interrupted = true
+        }
+        // Closing the socket is what actually unblocks a thread waiting on read or write.
+        transporter.close()
+    }
+
+    override fun finishAndClose() {
+        synchronized(lock) {
+            finishRequested = true
+            persistConnection = false
+        }
+        if (!transferring) {
+            interrupt()
         }
     }
 

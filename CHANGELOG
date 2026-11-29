@@ -1,3 +1,66 @@
+Androidx version 3.5.0
+Toolchain and dependencies
+1. Gradle 9.9.3, Android Gradle Plugin 9.5.3 (built-in Kotlin), Kotlin 2.4.21, KSP 2.3.14. Needs JDK 17+ to build (verified with JDK 25).
+2. compileSdk and targetSdk 36. minSdk is now 23 (required by current AndroidX libraries). Breaking change.
+3. Room 2.8.5, androidx.core 1.18.0, OkHttp 5.4.0 (okhttp-urlconnection replaced by okhttp-java-net-cookiejar).
+   These are the newest versions that still let apps compile against SDK 36.
+4. Library modules now publish a release variant with sources (publishing.singleVariant).
+
+Download engine fixes
+5. Parallel downloads from servers that ignore Range no longer corrupt files. Ranges are only trusted on a 206
+   or "Accept-Ranges: bytes", and a slice that gets a 200 instead of a 206 is restarted or failed.
+6. A resumed sequential download that gets a 200 restarts its byte counter, so the counter matches the file.
+7. A stream that ends before all bytes arrive now fails (or auto-retries) instead of staying DOWNLOADING forever.
+8. Pausing, cancelling or deleting a download while it was starting is no longer ignored.
+9. A slow cancelled worker can no longer remove the bookkeeping of a newer run of the same download
+   (pause then quick resume), and the running-download counter can no longer go negative.
+10. setDownloadConcurrentLimit, setGlobalNetworkType and freeze no longer leave running downloads stuck in DOWNLOADING.
+11. setDownloadConcurrentLimit now applies even when nothing is downloading.
+12. Parallel slice sizing fixed: files were always cut into 6 slices, and small files got slices past the end of the file.
+13. content:// files are opened with "rw" instead of "w" (which truncates on Android 9 and below), and existence
+    checks no longer open the file for writing.
+
+Network fixes
+14. Regression from 3.4.0: downloads on networks without NET_CAPABILITY_VALIDATED (LAN-only Wi-Fi, captive
+    portals) never started. Only NET_CAPABILITY_INTERNET is required now.
+15. Network changes reported through onCapabilitiesChanged now wake the queue. The retry backoff is capped at 5 minutes.
+16. FetchFileServer (fetchlocal://) downloads are not blocked by the internet check.
+17. The internetCheckUrl probe runs once per queue pass and closes its connection.
+
+API, threading and lifecycle fixes
+18. replaceExtras no longer throws and leaves a database transaction open.
+19. enqueueBatch has a new overload with an error callback, and errors are no longer swallowed.
+20. enqueue(List, func) calls func with every request paired with the error when the whole enqueue fails.
+21. EnqueueAction.INCREMENT_FILE_NAME now actually renames the file instead of overwriting the original.
+22. Re-enqueuing a file with a new url (UPDATE_ACCORDINGLY) replaces the old entry instead of reporting success
+    for an id that was never stored.
+23. addCompletedDownload no longer deletes the file it registers when the path is already tracked.
+24. A rejected DO_NOT_ENQUEUE_IF_EXISTING enqueue no longer interrupts the download already running for that file.
+25. FetchGroupListener callbacks (except onWaitingNetwork and onDownloadBlockUpdated) now run on the main thread.
+26. awaitFinish() no longer busy-spins, and awaitFinishOrTimeout(0) returns once nothing is pending.
+27. Fixed leaks per Fetch instance or namespace: ConnectivityManager callbacks, the notification thread, and the
+    notification broadcast receiver. close() no longer quits a background Handler supplied by the app.
+28. Fixed ConcurrentModificationException crashes when observers remove themselves while being notified.
+29. Download.request now keeps the tag.
+30. Notification action intents are limited to the app's package.
+
+FetchFileServer fixes
+31. The server no longer writes an error frame into the file byte stream when a transfer is interrupted, which
+    corrupted client files.
+32. Sockets now time out, interrupting a connection closes it, and shutDown(false) lets running transfers finish.
+33. content:// resources are opened read-only and their descriptors are closed.
+34. Catalog and protocol JSON is escaped properly. Catalog paging uses the requested page size.
+35. Reserved names are rejected on the caller's thread instead of crashing the server's io thread.
+36. The client closes its socket on every failure path and reports the full file size when resuming.
+
+Other
+37. RxFetch gains pauseAll, resumeAll and getDownloadsWithStatus(List).
+38. OkHttpDownloader follows manual redirects to the Location target. HttpUrlConnectionDownloader handles
+    relative Location headers.
+39. fetchmigrator: cleaning a v1 database with missing files no longer fails with an SQL syntax error.
+40. jitpack.yml no longer calls a script that does not exist in the repo.
+41. New JVM/Robolectric test suite: ./gradlew testDebugUnitTest
+
 Androidx version 3.4.1
 1. Fix for slow download start on Android 14+. Removed dependency on broadcast receiver
 

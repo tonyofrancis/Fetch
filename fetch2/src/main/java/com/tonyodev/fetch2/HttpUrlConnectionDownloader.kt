@@ -76,7 +76,8 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
                 client.disconnect()
             } catch (_: Exception) {
             }
-            httpUrl = URL(getHeaderValue(responseHeaders, "Location") ?: "")
+            // Resolve against the current url: a relative Location made URL(...) throw.
+            httpUrl = URL(httpUrl, getHeaderValue(responseHeaders, "Location") ?: "")
             client = httpUrl.openConnection() as HttpURLConnection
             onPreClientExecute(client, request)
             if (client.getRequestProperty("Referer") == null) {

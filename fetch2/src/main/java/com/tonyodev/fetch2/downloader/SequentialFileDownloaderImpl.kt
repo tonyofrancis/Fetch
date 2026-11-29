@@ -81,7 +81,9 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 }
                 val isResponseSuccessful = response?.isSuccessful ?: false
                 if (!interrupted && !terminated && response != null && isResponseSuccessful) {
-                    downloaded = if (response.code == HttpURLConnection.HTTP_PARTIAL || response.acceptsRanges) {
+                    // Only a 206 continues from the saved offset. Any other success code sends the whole body
+                    // from byte 0, so the counter must restart too or it won't match the bytes on disk.
+                    downloaded = if (response.code == HttpURLConnection.HTTP_PARTIAL) {
                         initialDownload.downloaded
                     } else {
                         0
@@ -139,12 +141,9 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 if (!terminated && !interrupted) {
                     delegate?.saveDownloadProgress(downloadInfo)
                     delegate?.onDownloadBlockUpdated(downloadInfo, downloadBlock, totalDownloadBlocks)
-                    downloadInfo.etaInMilliSeconds = estimatedTimeRemainingInMilliseconds
-                    downloadInfo.downloadedBytesPerSecond = getAverageDownloadedBytesPerSecond()
-                    delegate?.onProgress(
-                            download = downloadInfo,
-                            etaInMilliSeconds = downloadInfo.etaInMilliSeconds,
-                            downloadedBytesPerSecond = downloadInfo.downloadedBytesPerSecond)
+                    // The stream ended before all bytes arrived and nobody interrupted us. Report it so the
+                    // download fails (or auto-retries) instead of staying DOWNLOADING with no worker.
+                    throw FetchException(DOWNLOAD_INCOMPLETE)
                 }
             } else if (isDownloadComplete() && response != null) {
                 verifyDownloadCompletion(response)

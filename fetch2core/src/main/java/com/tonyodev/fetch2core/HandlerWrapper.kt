@@ -10,6 +10,8 @@ class HandlerWrapper(val namespace: String,
     private val lock = Any()
     private var closed = false
     private var usageCounter = 0
+    /** True when the app supplied the handler. Its thread belongs to the app, so close() must not quit it. */
+    private val ownsHandler = backgroundHandler == null
     private val handler = backgroundHandler ?: run {
         val handlerThread = HandlerThread(namespace)
         handlerThread.start()
@@ -111,8 +113,10 @@ class HandlerWrapper(val namespace: String,
             if (!closed) {
                 closed = true
                 try {
-                    handler.removeCallbacksAndMessages(null)
-                    handler.looper.quit()
+                    if (ownsHandler) {
+                        handler.removeCallbacksAndMessages(null)
+                        handler.looper.quit()
+                    }
                 } catch (_: Exception) {
 
                 }

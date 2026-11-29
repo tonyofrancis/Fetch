@@ -34,14 +34,15 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
 
     override val notificationManagerAction: String = "DEFAULT_FETCH2_NOTIFICATION_MANAGER_ACTION_" + System.currentTimeMillis()
 
-    override val broadcastReceiver: BroadcastReceiver
-        get() = object: BroadcastReceiver() {
+    // A stored instance, not a getter: a getter built a new receiver on every access, so
+    // unregisterBroadcastReceiver() always threw "Receiver not registered" and the real one leaked.
+    override val broadcastReceiver: BroadcastReceiver = object: BroadcastReceiver() {
 
-            override fun onReceive(context: Context?, intent: Intent?) {
-                onDownloadNotificationActionTriggered(context, intent, this@DefaultFetchNotificationManager)
-            }
-
+        override fun onReceive(context: Context?, intent: Intent?) {
+            onDownloadNotificationActionTriggered(context, intent, this@DefaultFetchNotificationManager)
         }
+
+    }
 
     init {
         initialize()
@@ -62,7 +63,11 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
     }
 
     override fun unregisterBroadcastReceiver() {
-        context.unregisterReceiver(broadcastReceiver)
+        try {
+            context.unregisterReceiver(broadcastReceiver)
+        } catch (_: IllegalArgumentException) {
+            // Already unregistered.
+        }
     }
 
     override fun createNotificationChannels(context: Context, notificationManager: NotificationManager) {
@@ -155,7 +160,8 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
     override fun getActionPendingIntent(downloadNotification: DownloadNotification,
                                         actionType: DownloadNotification.ActionType): PendingIntent {
         synchronized(downloadNotificationsMap) {
-            val intent = Intent(notificationManagerAction)
+            // Limit delivery to this app so the RECEIVER_NOT_EXPORTED receiver gets it on API 34+.
+            val intent = Intent(notificationManagerAction).setPackage(context.packageName)
             intent.putExtra(EXTRA_NAMESPACE, downloadNotification.namespace)
             intent.putExtra(EXTRA_DOWNLOAD_ID, downloadNotification.notificationId)
             intent.putExtra(EXTRA_NOTIFICATION_ID, downloadNotification.notificationId)
@@ -192,7 +198,7 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
                                              downloadNotifications: List<DownloadNotification>,
                                              actionType: DownloadNotification.ActionType): PendingIntent {
         synchronized(downloadNotificationsMap) {
-            val intent = Intent(notificationManagerAction)
+            val intent = Intent(notificationManagerAction).setPackage(context.packageName)
             intent.putExtra(EXTRA_NOTIFICATION_GROUP_ID, groupId)
             intent.putExtra(EXTRA_DOWNLOAD_NOTIFICATIONS, ArrayList(downloadNotifications))
             intent.putExtra(EXTRA_GROUP_ACTION, true)

@@ -119,6 +119,12 @@ class FetchHandlerImpl(private val namespace: String,
     }
 
     private fun prepareDownloadInfoForEnqueue(downloadInfo: DownloadInfo): Boolean {
+        // Reject before touching anything: cancelling first interrupted the download already running for
+        // this file even though this enqueue was going to be refused.
+        if (downloadInfo.enqueueAction == EnqueueAction.DO_NOT_ENQUEUE_IF_EXISTING
+                && fetchDatabaseManagerWrapper.getByFile(downloadInfo.file) != null) {
+            throw FetchException(REQUEST_WITH_FILE_PATH_ALREADY_EXIST)
+        }
         cancelDownloadsIfDownloading(listOf(downloadInfo))
         var existingDownload = fetchDatabaseManagerWrapper.getByFile(downloadInfo.file)
         if (existingDownload == null) {
@@ -156,7 +162,16 @@ class FetchHandlerImpl(private val namespace: String,
         }
         return when (downloadInfo.enqueueAction) {
             EnqueueAction.UPDATE_ACCORDINGLY -> {
-                if (existingDownload != null) {
+                if (existingDownload != null && existingDownload.id != downloadInfo.id) {
+                    // Same file, different url. Download ids are derived from url + file, so updating would
+                    // match no row. Replace the old entry and start the new url from scratch, keeping the file.
+                    fetchDatabaseManagerWrapper.delete(existingDownload)
+                    fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(existingDownload)
+                    downloadInfo.downloaded = 0L
+                    downloadInfo.total = -1L
+                    downloadInfo.error = defaultNoError
+                    false
+                } else if (existingDownload != null) {
                     downloadInfo.downloaded = existingDownload.downloaded
                     downloadInfo.total = existingDownload.total
                     downloadInfo.error = existingDownload.error
@@ -194,10 +209,9 @@ class FetchHandlerImpl(private val namespace: String,
                 return false
             }
             EnqueueAction.INCREMENT_FILE_NAME -> {
-                if (createFileOnEnqueue) {
-                    storageResolver.createFile(downloadInfo.file, true)
-                }
-                downloadInfo.file = downloadInfo.file
+                // The resolver reserves a free name (e.g. "file (1).ext") on disk. It must run even when
+                // createFileOnEnqueue is off, otherwise the existing file is overwritten.
+                downloadInfo.file = storageResolver.createFile(downloadInfo.file, true)
                 downloadInfo.id = getUniqueId(downloadInfo.url, downloadInfo.file)
                 false
             }
@@ -223,7 +237,10 @@ class FetchHandlerImpl(private val namespace: String,
     private fun prepareCompletedDownloadInfoForEnqueue(downloadInfo: DownloadInfo) {
         val existingDownload = fetchDatabaseManagerWrapper.getByFile(downloadInfo.file)
         if (existingDownload != null) {
-            deleteDownloads(listOf(downloadInfo))
+            // Drop the old record only. The file on disk is the completed download being registered.
+            cancelDownloadsIfDownloading(listOf(existingDownload))
+            fetchDatabaseManagerWrapper.delete(existingDownload)
+            fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(existingDownload)
         }
     }
 
@@ -253,8 +270,29 @@ class FetchHandlerImpl(private val namespace: String,
     }
 
     override fun freeze() {
-        priorityListProcessor.pause()
-        downloadManager.cancelAll()
+        requeueActiveDownloadsAfter {
+            priorityListProcessor.pause()
+            downloadManager.cancelAll()
+        }
+    }
+
+    /**
+     * Runs [stopAction], which interrupts running downloads, then moves those downloads back to QUEUED.
+     * Interrupted downloaders don't write to the database, so without this they stay DOWNLOADING forever:
+     * the priority queue only picks QUEUED downloads and resume() rejects DOWNLOADING ones.
+     * The ids must be read before [stopAction] because cancelling clears the download manager's map.
+     */
+    private fun requeueActiveDownloadsAfter(stopAction: () -> Unit) {
+        val ids = downloadManager.getActiveDownloadsIds()
+        stopAction()
+        if (ids.isNotEmpty()) {
+            val downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull().filter { it.status == Status.DOWNLOADING }
+            downloads.forEach {
+                it.status = Status.QUEUED
+                it.error = defaultNoError
+            }
+            fetchDatabaseManagerWrapper.update(downloads)
+        }
     }
 
     override fun unfreeze() {
@@ -632,45 +670,15 @@ class FetchHandlerImpl(private val namespace: String,
     }
 
     override fun setGlobalNetworkType(networkType: NetworkType) {
-        priorityListProcessor.stop()
+        requeueActiveDownloadsAfter { priorityListProcessor.stop() }
         priorityListProcessor.globalNetworkType = networkType
-        val ids = downloadManager.getActiveDownloadsIds()
-        if (ids.isNotEmpty()) {
-            var downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
-            if (downloads.isNotEmpty()) {
-                cancelDownloadsIfDownloading(downloads)
-                downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
-                downloads.forEach {
-                    if (it.status == Status.DOWNLOADING) {
-                        it.status = Status.QUEUED
-                        it.error = defaultNoError
-                    }
-                }
-                fetchDatabaseManagerWrapper.update(downloads)
-            }
-        }
         priorityListProcessor.start()
     }
 
     override fun setDownloadConcurrentLimit(downloadConcurrentLimit: Int) {
-        priorityListProcessor.stop()
-        val ids = downloadManager.getActiveDownloadsIds()
-        if (ids.isNotEmpty()) {
-            var downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
-            if (downloads.isNotEmpty()) {
-                cancelDownloadsIfDownloading(downloads)
-                downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
-                downloadManager.concurrentLimit = downloadConcurrentLimit
-                priorityListProcessor.downloadConcurrentLimit = downloadConcurrentLimit
-                downloads.forEach {
-                    if (it.status == Status.DOWNLOADING) {
-                        it.status = Status.QUEUED
-                        it.error = defaultNoError
-                    }
-                }
-                fetchDatabaseManagerWrapper.update(downloads)
-            }
-        }
+        requeueActiveDownloadsAfter { priorityListProcessor.stop() }
+        downloadManager.concurrentLimit = downloadConcurrentLimit
+        priorityListProcessor.downloadConcurrentLimit = downloadConcurrentLimit
         priorityListProcessor.start()
     }
 

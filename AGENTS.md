@@ -9,7 +9,7 @@ Fetch is a file download manager library for Android, written in Kotlin. It supp
 concurrency limits, parallel (multi-connection) downloads, groups, notifications, network-type rules, auto-retry, and a
 local peer-to-peer file server. It is published through JitPack under `com.github.tonyofrancis`.
 
-- Default branch: `v3.0x` (AndroidX line). Current `library_version` is `3.4.0` (code `84`) in `versions.gradle`.
+- Default branch: `v3.0x` (AndroidX line). Current `library_version` is `3.5.0` (code `85`) in `versions.gradle`.
 - Package roots: `com.tonyodev.fetch2*`, `com.tonyodev.fetchmigrator`, `com.tonyodev.fetchapp` (sample).
 - License: Apache 2.0.
 
@@ -19,12 +19,13 @@ local peer-to-peer file server. It is published through JitPack under `com.githu
 settings.gradle        # includes all 7 modules
 build.gradle           # root buildscript (AGP, Kotlin, KSP classpath)
 versions.gradle        # SINGLE SOURCE OF TRUTH for every version (SDKs, deps, library_version)
-publish_config.gradle  # maven-publish block applied by every library module
+library_module.gradle  # shared android {} config, test deps and publishing for every library module
+publish_config.gradle  # maven-publish block (applied by library_module.gradle)
 build-and-release.sh   # clean, assembleRelease, publish each library module
 CHANGELOG              # plain text, newest entry first
 fetch2core/            # Base types shared by everything (no Android-DB deps)
 fetch2/                # The main library: Fetch API, Room DB, download engine
-fetch2okhttp/          # OkHttpDownloader, an alternative Downloader on OkHttp 4
+fetch2okhttp/          # OkHttpDownloader, an alternative Downloader on OkHttp 5
 fetch2rx/              # RxFetch: RxJava2 wrapper around Fetch
 fetch2fileserver/      # FetchFileServer: serves local files to other Fetch clients over TCP
 fetchmigrator/         # Migrates Fetch v1 SQLite data into Fetch v2
@@ -45,32 +46,37 @@ sampleApp ──> fetch2, fetch2okhttp, fetch2rx, fetch2fileserver, fetchmigrato
 Modules depend on each other with `api project(':…')`, so their types leak transitively on purpose. Put a shared type in
 `fetch2core` if `fetch2okhttp` or `fetch2fileserver` needs it. Those modules must not depend on `fetch2`.
 
-### Source-set quirk
+### Source layout
 
-Every library module adds `src/main/kotlin` to its source sets, but the real code lives in `src/main/java/` (`.kt` files
-inside `java/`). Keep new files in `src/main/java/com/tonyodev/<module>/…` to match.
+Kotlin code lives in `src/main/java/` (`.kt` files inside `java/`). Keep new files in
+`src/main/java/com/tonyodev/<module>/…` to match. Unit tests live in `src/test/java/…`.
 
 ## Build, test, release
 
-Requirements: JDK 17, Android SDK with platform 35 / build-tools 35.0.0. Create `local.properties` with `sdk.dir=…`
-(it is gitignored).
+Requirements: JDK 17 or newer (Android Studio's bundled JBR works:
+`export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"` on macOS) and an Android SDK. Create
+`local.properties` with `sdk.dir=…` (it is gitignored). AGP downloads missing SDK platforms itself.
 
 | Task | Command |
 |---|---|
-| Build everything | `./gradlew assemble` |
+| Build everything | `./gradlew assembleDebug` |
 | Build one module | `./gradlew :fetch2:assembleDebug` |
-| JVM unit tests | `./gradlew test` (there are almost none, see below) |
+| Unit tests (JVM + Robolectric, no device) | `./gradlew testDebugUnitTest` |
+| One test class | `./gradlew :fetch2:testDebugUnitTest --tests '*DownloadEngineTest*'` |
 | Instrumented tests (needs device/emulator) | `./gradlew :fetch2:connectedAndroidTest` |
 | Run the sample app | `./gradlew :sampleApp:installDebug` |
 | Publish to local Maven | `./gradlew :fetch2:publishToMavenLocal` (repeat per module) |
 | Full release | `./build-and-release.sh` |
 
-Toolchain (from `versions.gradle`): AGP 8.7.2, Kotlin 2.1.0, KSP 2.1.0-1.0.29, Room 2.6.1, OkHttp 4.12.0,
-RxJava 2.2.21, minSdk 21, compile/target SDK 35. Java/JVM target 17. Lint `abortOnError false` everywhere.
+Toolchain (from `versions.gradle`): Gradle 9.9.3, AGP 9.5.3 with **built-in Kotlin** (do not apply
+`kotlin-android`; there is no `kotlinOptions` block), Kotlin 2.4.21, KSP 2.3.14, Room 2.8.5, androidx.core 1.18.0,
+OkHttp 5.4.0, RxJava 2.2.21, minSdk 23, compile/target SDK 36, Java/JVM target 17. Lint `abortOnError false`.
 
-**When bumping any version, edit `versions.gradle` only.** Each module's own `buildscript {}` block re-applies it, so it
-stays in sync. For a release, bump `library_version` and `library_version_code` together, then add a `CHANGELOG` entry
-at the top.
+**When bumping any version, edit `versions.gradle` only.** Library modules apply `library_module.gradle`, which reads it.
+Check a new dependency's AAR `minCompileSdk` before bumping: androidx.core 1.19+ and OkHttp 5.5+ require compileSdk 37,
+and because these are `api` dependencies that requirement passes on to every app using Fetch.
+For a release, bump `library_version` and `library_version_code` together, then add a `CHANGELOG` entry at the top and
+update the version in `README.md`.
 
 ## Architecture of `fetch2`
 
@@ -193,27 +199,36 @@ If you add a long-lived per-namespace component, register it in `Holder` and rel
 - Keep `proguard-rules.pro` in mind if you add reflection. Release builds have `minifyEnabled false`, but consumers may
   minify.
 
-## Testing reality
+## Testing
 
-- `fetch2` has only **instrumented** tests (`fetch2/src/androidTest/java/...`): DB, DownloadManager, DownloadProvider,
-  FetchBuilder, FetchHandler and PriorityIterator tests. They need an emulator or device.
-- `fetch2fileserver` and `sampleApp` have placeholder `Example*Test`s only. `fetch2core`, `fetch2okhttp`, `fetch2rx` and
-  `fetchmigrator` have no tests.
-- For pure logic (ID generation, converters, `FetchCoreUtils`, slice math) add JVM tests under `src/test/java/` with
-  JUnit 4 (`testImplementation junit` is already declared). Prefer that over instrumented tests where possible.
-- Minimum check before proposing a change: `./gradlew assemble test`. Then run the sample app's relevant screen if the
-  change touches the download engine.
+Run `./gradlew testDebugUnitTest` before proposing any change. It needs no device and finishes in about a minute.
+
+- **Unit tests** (`src/test/java`) run on the JVM with Robolectric. Most of them drive a *real* Fetch instance against a
+  local HTTP server, so they exercise the whole engine:
+  - `fetch2/src/test/.../FetchTestHarness.kt` starts a real `Fetch` in its own namespace with a fake network.
+    `awaitMain { condition }` pumps the main looper **and advances Robolectric's clock**. Background code uses
+    `postDelayed` (the priority queue ticks every 500 ms), so plain `idle()` never runs it.
+  - `TestServers.kt` has `ContentDispatcher` for MockWebServer: correct 206 range responses, a "server ignores Range"
+    mode, and optional throttling to catch a download mid-flight.
+  - `FileServerEndToEndTest` runs a real `FetchFileServer` and downloads from it over `fetchlocal://`.
+  - Room refuses queries on the main thread, which is where Robolectric tests run. Wrap direct database calls in
+    `onBackground { }` from `TestHelpers.kt`.
+  - Robolectric's default network has no capabilities, so Fetch thinks it's offline. The harness sets an INTERNET-capable
+    Wi-Fi network; pass `validated = false` to simulate LAN-only Wi-Fi.
+- **Regression tests carry a `/** Regression: ... */` comment.** When fixing a bug, write the test first and check that it
+  fails on the old code.
+- **Instrumented tests** (`fetch2/src/androidTest`) are older and need an emulator or device. They compile
+  (`./gradlew assembleDebugAndroidTest`) but are not part of the normal check.
 
 ## Known stale or odd things (verify before relying on them)
 
 - `.travis.yml` targets an old SDK/emulator matrix and Travis CI is likely inactive. There is no GitHub Actions workflow.
-- `jitpack.yml` runs `./scripts/prepareJitpackEnvironment.sh`, but there is **no `scripts/` directory** in the repo.
-- `CHANGELOG`'s top entry is "Androidx version 3.4.1", while `versions.gradle` still says `library_version = '3.4.0'`.
-- `FetchImpl.enqueueBatch` catches exceptions but never delivers the error to the caller.
-- `DownloadManagerImpl.concurrentLimit`'s setter logs "changed from X to Y" after assigning, so both numbers are the new
-  value.
-- `android.enableJetifier=true` is still set in `gradle.properties`, even though nothing depends on the old support
-  library any more.
+- The HTTP `Range` end sent for parallel slices is one byte past the slice end (`endBytes` is exclusive, HTTP is
+  inclusive). It is harmless: the extra byte is ignored. FetchFileServer treats `rangeEnd` as exclusive, so don't
+  "fix" only one side, or older servers and clients will disagree.
+- `Error` enum values carry mutable `throwable` / `httpResponse` fields. They are shared singletons, so concurrent
+  failures can overwrite each other's throwable. Don't rely on them for anything but logging.
+- Closing one `Fetch` instance removes the shared notification manager for every instance in the same namespace.
 
 ## Quick "where do I change X?"
 

@@ -37,7 +37,9 @@ open class RxFetchImpl(override val namespace: String,
                 return closed
             }
         }
-    private val activeDownloadsSet = mutableSetOf<ActiveDownloadInfo>()
+    // Mutated on the namespace thread and iterated on the main thread, so it must be safe to read while
+    // it changes (a plain set threw ConcurrentModificationException).
+    private val activeDownloadsSet = java.util.concurrent.CopyOnWriteArraySet<ActiveDownloadInfo>()
     private val activeDownloadsRunnable = Runnable {
         if (!isClosed) {
             val hasActiveDownloadsAdded = fetchHandler.hasActiveDownloads(true)
@@ -154,6 +156,50 @@ open class RxFetchImpl(override val namespace: String,
                             downloads.forEach {
                                 logger.d("Paused download $it")
                                 listenerCoordinator.mainListener.onPaused(it)
+                            }
+                        }
+                        Flowable.just(downloads)
+                    }
+                    .observeOn(uiScheduler)
+                    .toConvertible()
+        }
+    }
+
+    override fun pauseAll(): Convertible<List<Download>> {
+        return synchronized(lock) {
+            throwExceptionIfClosed()
+            Flowable.just(Any())
+                    .subscribeOn(scheduler)
+                    .flatMap {
+                        throwExceptionIfClosed()
+                        val downloads = fetchHandler.pauseAll()
+                        uiHandler.post {
+                            downloads.forEach {
+                                logger.d("Paused download $it")
+                                listenerCoordinator.mainListener.onPaused(it)
+                            }
+                        }
+                        Flowable.just(downloads)
+                    }
+                    .observeOn(uiScheduler)
+                    .toConvertible()
+        }
+    }
+
+    override fun resumeAll(): Convertible<List<Download>> {
+        return synchronized(lock) {
+            throwExceptionIfClosed()
+            Flowable.just(Any())
+                    .subscribeOn(scheduler)
+                    .flatMap {
+                        throwExceptionIfClosed()
+                        val downloads = fetchHandler.resumeAll()
+                        uiHandler.post {
+                            downloads.forEach {
+                                logger.d("Queued download $it")
+                                listenerCoordinator.mainListener.onQueued(it, false)
+                                logger.d("Resumed download $it")
+                                listenerCoordinator.mainListener.onResumed(it)
                             }
                         }
                         Flowable.just(downloads)
@@ -869,6 +915,21 @@ open class RxFetchImpl(override val namespace: String,
         }
     }
 
+    override fun getDownloadsWithStatus(statuses: List<Status>): Convertible<List<Download>> {
+        return synchronized(lock) {
+            throwExceptionIfClosed()
+            Flowable.just(statuses)
+                    .subscribeOn(scheduler)
+                    .flatMap {
+                        throwExceptionIfClosed()
+                        val downloads = fetchHandler.getDownloadsWithStatus(statuses)
+                        Flowable.just(downloads)
+                    }
+                    .observeOn(uiScheduler)
+                    .toConvertible()
+        }
+    }
+
     override fun getDownloadsInGroupWithStatus(groupId: Int, status: List<Status>): Convertible<List<Download>> {
         return synchronized(lock) {
             throwExceptionIfClosed()
@@ -1183,14 +1244,9 @@ open class RxFetchImpl(override val namespace: String,
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
-                val iterator = activeDownloadsSet.iterator()
-                while (iterator.hasNext()) {
-                    val activeDownloadInfo = iterator.next()
-                    if (activeDownloadInfo.fetchObserver == fetchObserver) {
-                        iterator.remove()
-                        logger.d("Removed ActiveDownload FetchObserver $fetchObserver")
-                        break
-                    }
+                // CopyOnWriteArraySet iterators don't support remove().
+                if (activeDownloadsSet.removeAll { it.fetchObserver == fetchObserver }) {
+                    logger.d("Removed ActiveDownload FetchObserver $fetchObserver")
                 }
             }
             return this

@@ -32,7 +32,9 @@ open class FetchImpl(override val namespace: String,
                 return closed
             }
         }
-    private val activeDownloadsSet = mutableSetOf<ActiveDownloadInfo>()
+    // Mutated on the namespace thread and iterated on the main thread, so it must be safe to read while
+    // it changes (a plain set threw ConcurrentModificationException).
+    private val activeDownloadsSet = java.util.concurrent.CopyOnWriteArraySet<ActiveDownloadInfo>()
     private val activeDownloadsRunnable = Runnable {
         if (!isClosed) {
             val hasActiveDownloadsAdded = fetchHandler.hasActiveDownloads(true)
@@ -89,11 +91,15 @@ open class FetchImpl(override val namespace: String,
     }
 
     override fun enqueue(requests: List<Request>, func: Func<List<Pair<Request, Error>>>?): Fetch {
-        enqueueRequest(requests, func, null)
+        // This overload has no error callback. If the whole enqueue fails (e.g. duplicate files in the
+        // list, database error), report every request with that error instead of never calling back.
+        enqueueRequest(requests, func, if (func == null) null else Func { error ->
+            func.call(requests.map { Pair(it, error) })
+        })
         return this
     }
 
-    override fun enqueueBatch(requests: List<Request>, func: Func<List<Pair<DownloadInfo, Boolean>>>?) {
+    override fun enqueueBatch(requests: List<Request>, func: Func<List<Pair<DownloadInfo, Boolean>>>?, func2: Func<Error>?) {
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
@@ -103,9 +109,14 @@ open class FetchImpl(override val namespace: String,
                         func?.call(enqueueBatch)
                     }
                 } catch (e: Exception) {
-                    logger.e("Failed to enqueue list $requests")
+                    logger.e("Failed to enqueue list $requests", e)
                     val error = getErrorFromMessage(e.message)
                     error.throwable = e
+                    if (func2 != null) {
+                        uiHandler.post {
+                            func2.call(error)
+                        }
+                    }
                 }
             }
         }
@@ -1269,14 +1280,9 @@ open class FetchImpl(override val namespace: String,
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
-                val iterator = activeDownloadsSet.iterator()
-                while (iterator.hasNext()) {
-                    val activeDownloadInfo = iterator.next()
-                    if (activeDownloadInfo.fetchObserver == fetchObserver) {
-                        iterator.remove()
-                        logger.d("Removed ActiveDownload FetchObserver $fetchObserver")
-                        break
-                    }
+                // CopyOnWriteArraySet iterators don't support remove().
+                if (activeDownloadsSet.removeAll { it.fetchObserver == fetchObserver }) {
+                    logger.d("Removed ActiveDownload FetchObserver $fetchObserver")
                 }
             }
             return this

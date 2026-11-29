@@ -55,10 +55,12 @@ fun getOutputResourceWrapper(filePath: String, contentResolver: ContentResolver)
     }
 }
 
+// content:// files are opened with "rw", never "w": before Android 10 "w" also truncates, which zeroed
+// the already-downloaded part of a resumed download.
 fun getOutputResourceWrapper(fileUri: Uri, contentResolver: ContentResolver): OutputResourceWrapper {
     return when (fileUri.scheme) {
         "content" -> {
-            val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "w")
+            val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "rw")
             if (parcelFileDescriptor == null) {
                 throw FileNotFoundException("$fileUri $FILE_NOT_FOUND")
             } else {
@@ -70,7 +72,7 @@ fun getOutputResourceWrapper(fileUri: Uri, contentResolver: ContentResolver): Ou
             if (file.exists() && file.canWrite()) {
                 getOutputResourceWrapper(file)
             } else {
-                val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "w")
+                val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "rw")
                 if (parcelFileDescriptor == null) {
                     throw FileNotFoundException("$fileUri $FILE_NOT_FOUND")
                 } else {
@@ -183,7 +185,7 @@ fun createFileAtPath(filePath: String, increment: Boolean, context: Context): St
                 createLocalFile(uri.path ?: filePath, increment)
             }
             "content" -> {
-                val parcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "w")
+                val parcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "rw")
                 if (parcelFileDescriptor == null) {
                     throw IOException(FNC)
                 } else {
@@ -215,11 +217,11 @@ fun allocateFile(filePath: String, contentLength: Long, context: Context) {
                 allocateFile(File(uri.path ?: filePath), contentLength)
             }
             "content" -> {
-                val parcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "w")
+                val parcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "rw")
                 if (parcelFileDescriptor == null) {
                     throw IOException(FILE_ALLOCATION_ERROR)
                 } else {
-                    allocateParcelFileDescriptor(parcelFileDescriptor, contentLength)
+                    parcelFileDescriptor.use { allocateParcelFileDescriptor(it, contentLength) }
                 }
             }
             else -> throw IOException(FILE_ALLOCATION_ERROR)

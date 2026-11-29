@@ -10,6 +10,14 @@ interface FileResourceProvider {
 
     fun interrupt()
 
+    /**
+     * Ends the connection without corrupting a transfer: an idle connection closes now, one that is sending
+     * a file or catalog finishes it first. Used by a non-forced shutDown.
+     * */
+    fun finishAndClose() {
+        interrupt()
+    }
+
     fun isServingFileResource(fileResource: FileResource): Boolean
 
 }

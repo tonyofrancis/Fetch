@@ -59,8 +59,12 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
         if (canContinueToProcess()) {
             if (downloadManager.canAccommodateNewDownload() && canContinueToProcess()) {
                 val priorityList = getPriorityList()
+                // Check once per tick: with an internetCheckUrl this is a blocking HTTP request.
+                val networkAvailable = priorityList.isNotEmpty() && networkInfoProvider.isNetworkAvailable
                 var shouldBackOff = false
-                if (priorityList.isEmpty() || !networkInfoProvider.isNetworkAvailable) {
+                // FetchFileServer (fetchlocal://) downloads only need the local network, so an offline
+                // internet check must not hold them back.
+                if (priorityList.isEmpty() || (!networkAvailable && priorityList.none { isFetchFileServerUrl(it.url) })) {
                     shouldBackOff = true
                 }
                 if (!shouldBackOff) {
@@ -69,7 +73,7 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
                         if (downloadManager.canAccommodateNewDownload() && canContinueToProcess()) {
                             val download = priorityList[index]
                             val isFetchServerRequest = isFetchFileServerUrl(download.url)
-                            if ((isFetchServerRequest || networkInfoProvider.isNetworkAvailable) && canContinueToProcess()) {
+                            if ((isFetchServerRequest || networkAvailable) && canContinueToProcess()) {
                                 val networkType = when {
                                     globalNetworkType != NetworkType.GLOBAL_OFF -> globalNetworkType
                                     download.networkType == NetworkType.GLOBAL_OFF -> NetworkType.ALL
@@ -85,7 +89,7 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
                                         downloadManager.start(download)
                                     }
                                 }
-                            } else {
+                            } else if (!canContinueToProcess()) {
                                 break
                             }
                         } else {
@@ -201,10 +205,12 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
     }
 
     private fun increaseBackOffTime() {
+        // Capped: an uncapped doubling reached an hour or more after a long offline period, so downloads
+        // resumed very late if the network-change signal was missed.
         backOffTime = if (backOffTime == DEFAULT_PRIORITY_QUEUE_INTERVAL_IN_MILLISECONDS) {
             ONE_MINUTE_IN_MILLISECONDS
         } else {
-            backOffTime * 2L
+            minOf(backOffTime * 2L, MAX_BACKOFF_TIME_IN_MILLISECONDS)
         }
         val minutes = TimeUnit.MILLISECONDS.toMinutes(backOffTime)
         logger.d("PriorityIterator backoffTime increased to $minutes minute(s)")
@@ -212,6 +218,7 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
 
     private companion object {
         private const val ONE_MINUTE_IN_MILLISECONDS = 60000L
+        private const val MAX_BACKOFF_TIME_IN_MILLISECONDS = 5 * ONE_MINUTE_IN_MILLISECONDS
     }
 
 }

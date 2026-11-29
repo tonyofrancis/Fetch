@@ -87,7 +87,7 @@ fun getIncrementedFileIfOriginalExists(originalPath: String): File {
         while (file.exists()) {
             ++counter
             val newFileName = "$fileName ($counter)"
-            file = File("$parentPath$newFileName.$extension")
+            file = if (extension.isEmpty()) File("$parentPath$newFileName") else File("$parentPath$newFileName.$extension")
         }
     }
     createFile(file)
@@ -288,8 +288,11 @@ fun acceptRanges(
             HEADER_TRANSFER_ENCODING_COMPAT
     )
     val contentLength = getContentLengthFromHeader(headers, -1L)
-    val acceptsRanges = code == HttpURLConnection.HTTP_PARTIAL || acceptRangeValue == "bytes"
-    return (contentLength > -1L && acceptsRanges) || (contentLength > -1L && transferValue?.lowercase() != "chunked")
+    // Only trust a 206 or an explicit "Accept-Ranges: bytes". Treating any non-chunked response with a
+    // Content-Length as range-capable made parallel downloads write full 200 bodies at slice offsets,
+    // which silently corrupted files.
+    val acceptsRanges = code == HttpURLConnection.HTTP_PARTIAL || acceptRangeValue?.lowercase() == "bytes"
+    return contentLength > -1L && acceptsRanges && transferValue?.lowercase() != "chunked"
 }
 
 fun getContentLengthFromHeader(headers: Map<String, List<String>>, defaultValue: Long): Long {

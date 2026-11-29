@@ -39,7 +39,10 @@ class FetchFileServerImpl(context: Context,
         get() {
             return uuid
         }
-    private val fileResourceProviderMap = Collections.synchronizedMap(mutableMapOf<String, FileResourceProvider>())
+    // Concurrent map: providers are added on the accept thread, removed on provider threads and iterated on
+    // the io thread. Iterating a Collections.synchronizedMap without holding its lock could throw.
+    private val fileResourceProviderMap = java.util.concurrent.ConcurrentHashMap<String, FileResourceProvider>()
+    private val cleanedUp = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile
     private var isTerminated = false
     private var isForcedTerminated = false
@@ -81,19 +84,33 @@ class FetchFileServerImpl(context: Context,
             if (!isStarted && !isTerminated) {
                 isStarted = true
                 Thread {
+                    var consecutiveFailures = 0
                     while (!isTerminated) {
                         try {
                             val client = serverSocket.accept()
+                            consecutiveFailures = 0
                             if (!isTerminated) {
                                 processClient(client)
                             } else {
                                 client.close()
                             }
                         } catch (e: Exception) {
+                            if (isTerminated || serverSocket.isClosed) {
+                                break
+                            }
                             logger.e(TAG + "- ${e.message}")
+                            // Back off instead of spinning at 100% CPU when accept() keeps failing (e.g. EMFILE).
+                            consecutiveFailures++
+                            try {
+                                Thread.sleep(minOf(1000L, 10L * consecutiveFailures))
+                            } catch (_: InterruptedException) {
+                                break
+                            }
                         }
                     }
-                    cleanUpServer()
+                    if (fileResourceProviderMap.isEmpty()) {
+                        cleanUpServer()
+                    }
                 }.start()
             }
         }
@@ -101,21 +118,28 @@ class FetchFileServerImpl(context: Context,
 
     private fun processClient(clientSocket: Socket) {
         if (!isTerminated) {
-            val fileResourceProvider = FetchFileResourceProvider(
-                    client = clientSocket,
-                    fileResourceProviderDelegate = fileResourceProviderDelegate,
-                    logger = logger,
-                    ioHandler = ioHandler,
-                    progressReportingInMillis = progressReportingInMillis,
-                    persistentTimeoutInMillis = persistentTimeoutInMillis,
-                    fileResolver = fileResolver
-            )
+            var fileResourceProvider: FetchFileResourceProvider? = null
             try {
+                fileResourceProvider = FetchFileResourceProvider(
+                        client = clientSocket,
+                        fileResourceProviderDelegate = fileResourceProviderDelegate,
+                        logger = logger,
+                        ioHandler = ioHandler,
+                        progressReportingInMillis = progressReportingInMillis,
+                        persistentTimeoutInMillis = persistentTimeoutInMillis,
+                        fileResolver = fileResolver
+                )
                 fileResourceProviderMap[fileResourceProvider.id] = fileResourceProvider
                 fileResourceProvider.execute()
             } catch (e: Exception) {
                 logger.e(TAG + "- ${e.message}")
-                fileResourceProviderDelegate.onFinished(fileResourceProvider.id)
+                try {
+                    clientSocket.close()
+                } catch (_: Exception) {
+                }
+                if (fileResourceProvider != null) {
+                    fileResourceProviderDelegate.onFinished(fileResourceProvider.id)
+                }
             }
         }
     }
@@ -227,6 +251,10 @@ class FetchFileServerImpl(context: Context,
     }
 
     private fun cleanUpServer() {
+        // Can be reached from the accept thread, provider threads and shutDown. Run it once.
+        if (cleanedUp.getAndSet(true)) {
+            return
+        }
         try {
             if (!serverSocket.isClosed) {
                 serverSocket.close()
@@ -241,7 +269,7 @@ class FetchFileServerImpl(context: Context,
         }
         try {
             if (clearFileResourcesDatabaseOnShutdown) {
-                ioHandler.post {
+                postIo {
                     fileResourceServerDatabase.deleteAll()
                     try {
                         fileResourceServerDatabase.close()
@@ -256,16 +284,20 @@ class FetchFileServerImpl(context: Context,
                     }
                 }
             } else {
-                try {
-                    fileResourceServerDatabase.close()
-                } catch (e: Exception) {
-                    logger.e(TAG + "- ${e.message}")
-                }
-                try {
-                    ioHandler.removeCallbacksAndMessages(null)
-                    ioHandler.looper.quit()
-                } catch (e: Exception) {
-                    logger.e(TAG + "- ${e.message}")
+                // Close on the io thread, after any queued add/remove work, not from the caller's thread
+                // while that work may still be using the database.
+                ioHandler.post {
+                    try {
+                        fileResourceServerDatabase.close()
+                    } catch (e: Exception) {
+                        logger.e(TAG + "- ${e.message}")
+                    }
+                    try {
+                        ioHandler.removeCallbacksAndMessages(null)
+                        ioHandler.looper.quit()
+                    } catch (e: Exception) {
+                        logger.e(TAG + "- ${e.message}")
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -279,9 +311,22 @@ class FetchFileServerImpl(context: Context,
             if (!isTerminated) {
                 isTerminated = true
                 isForcedTerminated = forced
-                interruptAllProviders()
-                if (isForcedTerminated) {
+                // Stop accepting new clients right away; accept() is unblocked by closing the socket.
+                try {
+                    serverSocket.close()
+                } catch (e: Exception) {
+                    logger.e(TAG + "- ${e.message}")
+                }
+                if (forced) {
+                    interruptAllProviders()
                     forceShutdown()
+                } else {
+                    // Graceful: let running transfers finish, close idle connections. Cleanup runs when the
+                    // last provider finishes (onFinished).
+                    fileResourceProviderMap.values.forEach { it.finishAndClose() }
+                    if (fileResourceProviderMap.isEmpty()) {
+                        cleanUpServer()
+                    }
                 }
             }
         }
@@ -293,23 +338,29 @@ class FetchFileServerImpl(context: Context,
 
     private fun interruptAllProviders() {
         try {
-            val iterator = fileResourceProviderMap.values.iterator()
-            while (iterator.hasNext()) {
-                iterator.next().interrupt()
-            }
-            if (fileResourceProviderMap.isEmpty()) {
-                cleanUpServer()
-            }
+            fileResourceProviderMap.values.forEach { it.interrupt() }
         } catch (e: Exception) {
             logger.e(TAG + "- ${e.message}")
+        }
+    }
+
+    /** Work posted to the io thread must never throw: an uncaught exception there kills the app process. */
+    private fun postIo(work: () -> Unit) {
+        ioHandler.post {
+            try {
+                work()
+            } catch (e: Exception) {
+                logger.e(TAG + "- ${e.message}")
+            }
         }
     }
 
     override fun addFileResource(fileResource: FileResource) {
         synchronized(lock) {
             throwIfTerminated()
-            ioHandler.post {
-                throwIfAddingReservedCatalogInfo(fileResource)
+            // Validate on the caller's thread so the documented IllegalArgumentException reaches the caller.
+            throwIfAddingReservedCatalogInfo(fileResource)
+            postIo {
                 if (fileResource.md5.isEmpty()) {
                     fileResource.md5 = getMd5CheckSumForFileResource(fileResource)
                 }
@@ -321,9 +372,9 @@ class FetchFileServerImpl(context: Context,
     override fun addFileResources(fileResources: Collection<FileResource>) {
         synchronized(lock) {
             throwIfTerminated()
-            ioHandler.post {
+            fileResources.forEach { throwIfAddingReservedCatalogInfo(it) }
+            postIo {
                 fileResources.forEach {
-                    throwIfAddingReservedCatalogInfo(it)
                     if (it.md5.isEmpty()) {
                         it.md5 = getMd5CheckSumForFileResource(it)
                     }
@@ -336,7 +387,7 @@ class FetchFileServerImpl(context: Context,
     override fun removeFileResource(fileResource: FileResource) {
         synchronized(lock) {
             throwIfTerminated()
-            ioHandler.post {
+            postIo {
                 fileResourceServerDatabase.delete(fileResource.toFileResourceInfo())
                 val iterator = fileResourceProviderMap.iterator()
                 while (iterator.hasNext()) {
@@ -353,7 +404,7 @@ class FetchFileServerImpl(context: Context,
     override fun removeAllFileResources() {
         synchronized(lock) {
             throwIfTerminated()
-            ioHandler.post {
+            postIo {
                 fileResourceServerDatabase.deleteAll()
                 interruptAllProviders()
             }
@@ -363,7 +414,7 @@ class FetchFileServerImpl(context: Context,
     override fun removeFileResources(fileResources: Collection<FileResource>) {
         synchronized(lock) {
             throwIfTerminated()
-            ioHandler.post {
+            postIo {
                 fileResourceServerDatabase.delete(fileResources.map { it.toFileResourceInfo() })
                 fileResources.forEach {
                     val iterator = fileResourceProviderMap.iterator()
@@ -382,7 +433,7 @@ class FetchFileServerImpl(context: Context,
     override fun getFileResources(func: Func<List<FileResource>>) {
         synchronized(lock) {
             throwIfTerminated()
-            ioHandler.post {
+            postIo {
                 val filesResources = fileResourceServerDatabase.get()
                 mainHandler.post {
                     func.call(filesResources.map { it.toFileResource() })
@@ -394,7 +445,7 @@ class FetchFileServerImpl(context: Context,
     override fun containsFileResource(fileResourceId: Long, func: Func<Boolean>) {
         synchronized(lock) {
             throwIfTerminated()
-            ioHandler.post {
+            postIo {
                 val fileResource = fileResourceServerDatabase.get(fileResourceId)
                 mainHandler.post {
                     if (fileResource != null) {
@@ -410,7 +461,7 @@ class FetchFileServerImpl(context: Context,
     override fun getFileResource(fileResourceId: Long, func2: Func2<FileResource?>) {
         synchronized(lock) {
             throwIfTerminated()
-            ioHandler.post {
+            postIo {
                 val fileResource = fileResourceServerDatabase.get(fileResourceId)
                 mainHandler.post {
                     func2.call(fileResource?.toFileResource())
@@ -422,7 +473,7 @@ class FetchFileServerImpl(context: Context,
     override fun getCatalog(func: Func<String>) {
         synchronized(lock) {
             throwIfTerminated()
-            ioHandler.post {
+            postIo {
                 val catalog = fileResourceServerDatabase.getRequestedCatalog()
                 mainHandler.post {
                     func.call(catalog)

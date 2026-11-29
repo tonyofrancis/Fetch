@@ -92,7 +92,7 @@ class FetchDatabaseManagerImpl(context: Context,
                     + "${DownloadDatabase.COLUMN_TOTAL} = ?, "
                     + "${DownloadDatabase.COLUMN_STATUS} = ? "
                     + "WHERE ${DownloadDatabase.COLUMN_ID} = ?",
-                    arrayOf(
+                    arrayOf<Any>(
                             downloadInfo.downloaded,
                             downloadInfo.total,
                             downloadInfo.status.value,
@@ -113,13 +113,16 @@ class FetchDatabaseManagerImpl(context: Context,
     override fun updateExtras(id: Int, extras: Extras): DownloadInfo? {
         throwExceptionIfClosed()
         database.beginTransaction()
-        database.execSQL("UPDATE ${DownloadDatabase.TABLE_NAME} SET "
-                + "${DownloadDatabase.COLUMN_EXTRAS} = '?' "
-                + "WHERE ${DownloadDatabase.COLUMN_ID} = ?",
-                arrayOf(extras.toJSONString(), id)
-        )
-        database.setTransactionSuccessful()
-        database.endTransaction()
+        try {
+            database.execSQL("UPDATE ${DownloadDatabase.TABLE_NAME} SET "
+                    + "${DownloadDatabase.COLUMN_EXTRAS} = ? "
+                    + "WHERE ${DownloadDatabase.COLUMN_ID} = ?",
+                    arrayOf<Any>(extras.toJSONString(), id)
+            )
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
         val download = requestDatabase.requestDao().get(id)
         sanitize(download)
         return download

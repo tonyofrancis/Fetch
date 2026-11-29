@@ -31,7 +31,8 @@ object FetchModulesBuilder {
             val holder = holderMap[fetchConfiguration.namespace]
             val modules = if (holder != null) {
                 Modules(fetchConfiguration, holder.handlerWrapper, holder.fetchDatabaseManagerWrapper, holder.downloadProvider,
-                        holder.groupInfoProvider, holder.uiHandler, holder.downloadManagerCoordinator, holder.listenerCoordinator)
+                        holder.groupInfoProvider, holder.uiHandler, holder.downloadManagerCoordinator, holder.listenerCoordinator,
+                        holder.networkInfoProvider)
             } else {
                 val newHandlerWrapper = HandlerWrapper(fetchConfiguration.namespace, fetchConfiguration.backgroundHandler)
                 val liveSettings = LiveSettings(fetchConfiguration.namespace)
@@ -50,10 +51,14 @@ object FetchModulesBuilder {
                 val downloadManagerCoordinator = DownloadManagerCoordinator(fetchConfiguration.namespace)
                 val groupInfoProvider = GroupInfoProvider(fetchConfiguration.namespace, downloadProvider)
                 val listenerCoordinator = ListenerCoordinator(fetchConfiguration.namespace, groupInfoProvider, downloadProvider, mainUIHandler)
+                // One provider per namespace: each one registers a ConnectivityManager callback, and only the
+                // holder's is unregistered at teardown. Creating one per instance leaked callbacks until
+                // registerNetworkCallback threw TooManyRequestsException.
+                val networkInfoProvider = NetworkInfoProvider(fetchConfiguration.appContext, fetchConfiguration.internetCheckUrl)
                 val newModules = Modules(fetchConfiguration, newHandlerWrapper, databaseManagerWrapper, downloadProvider, groupInfoProvider, mainUIHandler,
-                        downloadManagerCoordinator, listenerCoordinator)
+                        downloadManagerCoordinator, listenerCoordinator, networkInfoProvider)
                 holderMap[fetchConfiguration.namespace] = Holder(newHandlerWrapper, databaseManagerWrapper, downloadProvider, groupInfoProvider, mainUIHandler,
-                        downloadManagerCoordinator, listenerCoordinator, newModules.networkInfoProvider)
+                        downloadManagerCoordinator, listenerCoordinator, networkInfoProvider)
                 newModules
             }
             modules.handlerWrapper.incrementUsageCounter()
@@ -95,12 +100,12 @@ object FetchModulesBuilder {
                   groupInfoProvider: GroupInfoProvider,
                   val uiHandler: Handler,
                   downloadManagerCoordinator: DownloadManagerCoordinator,
-                  val listenerCoordinator: ListenerCoordinator) {
+                  val listenerCoordinator: ListenerCoordinator,
+                  val networkInfoProvider: NetworkInfoProvider) {
 
         private val downloadManager: DownloadManager
         private val priorityListProcessor: PriorityListProcessor<Download>
         private val downloadInfoUpdater = DownloadInfoUpdater(fetchDatabaseManagerWrapper)
-        val networkInfoProvider = NetworkInfoProvider(fetchConfiguration.appContext, fetchConfiguration.internetCheckUrl)
         val fetchHandler: FetchHandler
 
         init {
