@@ -58,6 +58,7 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
             }
         }
     private val currentDownloadsMap = hashMapOf<Int, FileDownloader?>()
+    private val downloadTokensMap = hashMapOf<Int, Any>()
     @Volatile
     private var downloadCounter = 0
     @Volatile
@@ -81,8 +82,10 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
             }
             val downloadExecutor = executor
             if (downloadExecutor != null && !downloadExecutor.isShutdown) {
+                val token = Any()
                 downloadCounter += 1
                 currentDownloadsMap[download.id] = null
+                downloadTokensMap[download.id] = token
                 downloadManagerCoordinator.addFileDownloader(download.id, null)
                 downloadExecutor.execute {
                     try {
@@ -90,15 +93,13 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                     } catch (_: Exception) {
 
                     }
-                    var fileDownloader: FileDownloader? = null
                     try {
                         val newFileDownloader = getNewFileDownloaderForDownload(download)
                         val runDownload = synchronized(lock) {
-                            if (currentDownloadsMap.containsKey(download.id) && currentDownloadsMap[download.id] == null) {
+                            if (downloadTokensMap[download.id] === token && currentDownloadsMap.containsKey(download.id)) {
                                 newFileDownloader.delegate = getFileDownloaderDelegate()
                                 currentDownloadsMap[download.id] = newFileDownloader
                                 downloadManagerCoordinator.addFileDownloader(download.id, newFileDownloader)
-                                fileDownloader = newFileDownloader
                                 logger.d("DownloadManager starting download $download")
                                 true
                             } else {
@@ -108,12 +109,12 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                         if (runDownload) {
                             newFileDownloader.run()
                         }
-                        removeDownloadMappings(download, fileDownloader)
+                        removeDownloadMappings(download, token)
                         groupInfoProvider.clean()
                     } catch (e: Exception) {
                         logger.e("DownloadManager failed to start download $download", e)
                     } finally {
-                        removeDownloadMappings(download, fileDownloader)
+                        removeDownloadMappings(download, token)
                         priorityBackoffResetCallback?.onResetBackoffTime(namespace)
                     }
                 }
@@ -124,9 +125,10 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
         }
     }
 
-    private fun removeDownloadMappings(download: Download, fileDownloader: FileDownloader?) {
+    private fun removeDownloadMappings(download: Download, token: Any) {
         synchronized(lock) {
-            if (currentDownloadsMap.containsKey(download.id) && currentDownloadsMap[download.id] === fileDownloader) {
+            if (downloadTokensMap[download.id] === token) {
+                downloadTokensMap.remove(download.id)
                 currentDownloadsMap.remove(download.id)
                 downloadCounter = maxOf(0, downloadCounter - 1)
                 downloadManagerCoordinator.removeFileDownloader(download.id)
@@ -144,6 +146,7 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
         throwExceptionIfClosed()
         return if (currentDownloadsMap.containsKey(downloadId)) {
             val fileDownloader = currentDownloadsMap.remove(downloadId)
+            downloadTokensMap.remove(downloadId)
             downloadCounter = maxOf(0, downloadCounter - 1)
             downloadManagerCoordinator.removeFileDownloader(downloadId)
             if (fileDownloader != null) {
@@ -183,6 +186,7 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
             downloadManagerCoordinator.removeFileDownloader(id)
         }
         currentDownloadsMap.clear()
+        downloadTokensMap.clear()
         downloadCounter = 0
     }
 
@@ -197,6 +201,7 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                     downloadManagerCoordinator.removeFileDownloader(it.key)
                 }
         currentDownloadsMap.clear()
+        downloadTokensMap.clear()
         downloadCounter = 0
     }
 

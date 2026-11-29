@@ -63,11 +63,13 @@ class FetchHandlerImpl(private val namespace: String,
         val downloadInfos = mutableListOf<DownloadInfo>()
         val existingUpdates = mutableListOf<DownloadInfo>()
         val results = mutableListOf<Pair<DownloadInfo, Boolean>>()
+        val reservedFiles = mutableSetOf<String>()
         requests.forEach {
             val downloadInfo = it.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
 
             downloadInfo.namespace = namespace
-            val existing = prepareDownloadInfoForEnqueue(downloadInfo)
+            val existing = prepareDownloadInfoForEnqueue(downloadInfo, reservedFiles)
+            reservedFiles.add(downloadInfo.file)
             if (downloadInfo.status != Status.COMPLETED) {
                 downloadInfo.status = if (it.downloadOnEnqueue) {
                     Status.QUEUED
@@ -133,8 +135,13 @@ class FetchHandlerImpl(private val namespace: String,
         return results
     }
 
-    private fun prepareDownloadInfoForEnqueue(downloadInfo: DownloadInfo): Boolean {
-        cancelDownloadsIfDownloading(listOf(downloadInfo))
+    private fun prepareDownloadInfoForEnqueue(downloadInfo: DownloadInfo,
+                                              reservedFiles: MutableSet<String> = mutableSetOf()): Boolean {
+        val modifiesExisting = downloadInfo.enqueueAction == EnqueueAction.UPDATE_ACCORDINGLY
+                || downloadInfo.enqueueAction == EnqueueAction.REPLACE_EXISTING
+        if (modifiesExisting) {
+            cancelDownloadsIfDownloading(listOf(downloadInfo))
+        }
         var existingDownload = fetchDatabaseManagerWrapper.getByFile(downloadInfo.file)
         if (existingDownload == null) {
             if (downloadInfo.enqueueAction != EnqueueAction.INCREMENT_FILE_NAME) {
@@ -142,7 +149,7 @@ class FetchHandlerImpl(private val namespace: String,
                     storageResolver.createFile(downloadInfo.file)
                 }
             }
-        } else {
+        } else if (modifiesExisting) {
             cancelDownloadsIfDownloading(listOf(existingDownload))
             existingDownload = fetchDatabaseManagerWrapper.getByFile(downloadInfo.file)
             if (existingDownload != null && existingDownload.status == Status.DOWNLOADING) {
@@ -161,10 +168,8 @@ class FetchHandlerImpl(private val namespace: String,
                         logger.e(e.message ?: "", e)
                     }
                     existingDownload = null
-                    if (downloadInfo.enqueueAction != EnqueueAction.INCREMENT_FILE_NAME) {
-                        if (createFileOnEnqueue) {
-                            storageResolver.createFile(downloadInfo.file)
-                        }
+                    if (createFileOnEnqueue) {
+                        storageResolver.createFile(downloadInfo.file)
                     }
                 }
             }
@@ -209,9 +214,9 @@ class FetchHandlerImpl(private val namespace: String,
                 return false
             }
             EnqueueAction.INCREMENT_FILE_NAME -> {
-                val resolvedPath = getUniqueIncrementedFilePath(downloadInfo.file)
+                val resolvedPath = getUniqueIncrementedFilePath(downloadInfo.file, reservedFiles)
                 downloadInfo.file = if (createFileOnEnqueue) {
-                    storageResolver.createFile(resolvedPath, false)
+                    storageResolver.createFile(resolvedPath, true)
                 } else {
                     resolvedPath
                 }
@@ -221,7 +226,7 @@ class FetchHandlerImpl(private val namespace: String,
         }
     }
 
-    private fun getUniqueIncrementedFilePath(originalPath: String): String {
+    private fun getUniqueIncrementedFilePath(originalPath: String, reservedFiles: Set<String>): String {
         if (originalPath.startsWith("content://")) {
             return originalPath
         }
@@ -234,7 +239,9 @@ class FetchHandlerImpl(private val namespace: String,
         val extension = baseFile.extension
         val extSuffix = if (extension.isNotEmpty()) ".$extension" else ""
         val fileName = baseFile.nameWithoutExtension
-        while (fetchDatabaseManagerWrapper.getByFile(candidate) != null || storageResolver.fileExists(candidate)) {
+        while (reservedFiles.contains(candidate)
+                || fetchDatabaseManagerWrapper.getByFile(candidate) != null
+                || storageResolver.fileExists(candidate)) {
             ++counter
             val nextPath = "$parentPath$fileName ($counter)$extSuffix"
             candidate = if (isFileUri) Uri.fromFile(File(nextPath)).toString() else nextPath

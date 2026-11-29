@@ -10,6 +10,7 @@ import androidx.annotation.NonNull;
 import java.io.File;
 import java.io.IOException;
 import java.text.DecimalFormat;
+import java.util.Locale;
 
 import timber.log.Timber;
 
@@ -26,7 +27,7 @@ public final class Utils {
         if (type == null) {
             final String extension = MimeTypeMap.getFileExtensionFromUrl(uri.toString());
             if (extension != null && !extension.isEmpty()) {
-                type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase());
+                type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase(Locale.ROOT));
             }
         }
         if (type == null) {
