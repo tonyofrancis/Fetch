@@ -20,6 +20,7 @@ public class ProgressFragment extends Fragment implements FetchObserver<Download
 
     private ProgressBar progressBar;
     private TextView progressTextView;
+    private int pendingProgress = 0;
 
     @Nullable
     @Override
@@ -32,7 +33,7 @@ public class ProgressFragment extends Fragment implements FetchObserver<Download
         super.onViewCreated(view, savedInstanceState);
         progressBar = view.findViewById(R.id.progressBar);
         progressTextView = view.findViewById(R.id.progressTextView);
-        updateProgress(0);
+        updateProgress(pendingProgress);
     }
 
     @Override
@@ -43,6 +44,10 @@ public class ProgressFragment extends Fragment implements FetchObserver<Download
     private void updateProgress(int progress) {
         if (progress == -1) {
             progress = 0;
+        }
+        pendingProgress = progress;
+        if (progressBar == null || progressTextView == null || !isAdded()) {
+            return;
         }
         progressBar.setProgress(progress);
         progressTextView.setText(getResources().getString(R.string.percent_progress, progress));

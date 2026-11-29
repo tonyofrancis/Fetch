@@ -88,6 +88,9 @@ public class GameFilesActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         rxFetch.addListener(fetchListener);
+        if (resumeDisposable != null && !resumeDisposable.isDisposed()) {
+            resumeDisposable.dispose();
+        }
         resumeDisposable = rxFetch.getDownloadsInGroup(groupId).asFlowable().subscribe(downloads -> {
             for (Download download : downloads) {
                 if (fileProgressMap.containsKey(download.getId())) {
@@ -105,6 +108,9 @@ public class GameFilesActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         rxFetch.removeListener(fetchListener);
+        if (resumeDisposable != null && !resumeDisposable.isDisposed()) {
+            resumeDisposable.dispose();
+        }
     }
 
     @Override
@@ -131,7 +137,7 @@ public class GameFilesActivity extends AppCompatActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == STORAGE_PERMISSION_CODE || grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+        if (requestCode == STORAGE_PERMISSION_CODE && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             enqueueFiles();
         } else {
             Toast.makeText(this, R.string.permission_not_enabled, Toast.LENGTH_SHORT).show();
@@ -159,7 +165,8 @@ public class GameFilesActivity extends AppCompatActivity {
         final Set<Integer> ids = fileProgressMap.keySet();
 
         for (int id : ids) {
-            currentProgress += fileProgressMap.getOrDefault(id, 0);
+            final Integer progress = fileProgressMap.get(id);
+            currentProgress += progress != null ? progress : 0;
         }
         currentProgress = (int) (((double) currentProgress / (double) totalProgress) * 100);
         return currentProgress;
@@ -169,7 +176,8 @@ public class GameFilesActivity extends AppCompatActivity {
         int count = 0;
         final Set<Integer> ids = fileProgressMap.keySet();
         for (int id : ids) {
-            int progress = fileProgressMap.getOrDefault(id, 0);
+            final Integer value = fileProgressMap.get(id);
+            int progress = value != null ? value : 0;
             if (progress == 100) {
                 count++;
             }

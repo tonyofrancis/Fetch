@@ -46,7 +46,8 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
                 type = TYPE_FILE,
                 fileResourceId = getFileResourceIdFromUrl(request.url),
                 rangeStart = range.first,
-                rangeEnd = range.second,
+                // The Range header's end is inclusive (HTTP); the file server's rangeEnd is exclusive.
+                rangeEnd = if (range.second > -1L) range.second + 1L else -1L,
                 authorization = authorization,
                 client = headers[FileRequest.FIELD_CLIENT]
                         ?: UUID.randomUUID().toString(),
@@ -142,19 +143,18 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
     }
 
     override fun disconnect(response: Downloader.Response) {
-        if (connections.contains(response)) {
-            val transporter = connections[response]
-            connections.remove(response)
-            transporter?.close()
-        }
+        val transporter = connections.remove(response)
+        transporter?.close()
     }
 
     override fun close() {
         try {
-            connections.entries.forEach {
-                it.value.close()
+            synchronized(connections) {
+                connections.entries.forEach {
+                    it.value.close()
+                }
+                connections.clear()
             }
-            connections.clear()
         } catch (_: Exception) {
 
         }
@@ -167,11 +167,7 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
     override fun getRequestFileDownloaderType(request: Downloader.ServerRequest, supportedFileDownloaderTypes: Set<Downloader.FileDownloaderType>) = fileDownloaderType
 
     override fun verifyContentHash(request: Downloader.ServerRequest, hash: String): Boolean {
-        if (hash.isEmpty()) {
-            return true
-        }
-        val fileMd5 = getFileMd5String(request.file)
-        return fileMd5?.contentEquals(hash) ?: true
+        return contentHashMatchesFile(request.file, hash)
     }
 
     override fun getContentHash(responseHeaders: MutableMap<String, List<String>>): String {

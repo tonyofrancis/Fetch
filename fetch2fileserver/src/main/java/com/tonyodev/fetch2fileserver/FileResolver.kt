@@ -67,8 +67,9 @@ abstract class FileResolver(context: Context) {
                 }
             }
             "file" -> {
-                val file = File(fileUri.path.toString())
-                if (file.exists() && file.canRead()) {
+                val path = fileUri.path
+                val file = if (path != null) File(path) else null
+                if (file != null && file.exists() && file.canRead()) {
                     createUriInputResourceWrapper(FileInputStream(file), null)
                 } else {
                     val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "r")
@@ -110,7 +111,10 @@ abstract class FileResolver(context: Context) {
                 try {
                     wrapperFileInputStream.close()
                 } finally {
-                    wrapperParcelFileDescriptor?.close()
+                    try {
+                        wrapperParcelFileDescriptor?.close()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }

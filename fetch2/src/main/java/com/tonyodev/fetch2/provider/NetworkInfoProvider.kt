@@ -106,6 +106,7 @@ class NetworkInfoProvider @JvmOverloads constructor(private val context: Context
         synchronized(lock) {
             networkChangeListenerSet.clear()
             if (broadcastRegistered) {
+                broadcastRegistered = false
                 try {
                     context.unregisterReceiver(networkChangeBroadcastReceiver)
                 } catch (_: Exception) {
@@ -114,13 +115,13 @@ class NetworkInfoProvider @JvmOverloads constructor(private val context: Context
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && connectivityManager != null) {
                 val networkCallback = this.networkCallback
+                this.networkCallback = null
                 if (networkCallback is ConnectivityManager.NetworkCallback) {
                     try {
                         connectivityManager.unregisterNetworkCallback(networkCallback)
                     } catch (e: RuntimeException) {
                         logger.e("NetworkInfoProvider could not unregister its network callback", e)
                     }
-                    this.networkCallback = null
                 }
             }
         }
@@ -130,7 +131,7 @@ class NetworkInfoProvider @JvmOverloads constructor(private val context: Context
         if (networkType == NetworkType.WIFI_ONLY && context.isOnWiFi()) {
             return true
         }
-        if (networkType == NetworkType.UNMETERED && !context.isOnMeteredConnection()) {
+        if (networkType == NetworkType.UNMETERED && context.isNetworkAvailable() && !context.isOnMeteredConnection()) {
             return true
         }
         if (networkType == NetworkType.ALL && context.isNetworkAvailable()) {

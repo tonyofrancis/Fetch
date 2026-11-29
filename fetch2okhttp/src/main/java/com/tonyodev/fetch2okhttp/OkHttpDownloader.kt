@@ -41,8 +41,13 @@ open class OkHttpDownloader @JvmOverloads constructor(
             .build()
 
     override fun onPreClientExecute(client: OkHttpClient, request: Downloader.ServerRequest): Request {
+        val targetUrl = if (request.redirected && request.redirectUrl.isNotEmpty()) {
+            request.redirectUrl
+        } else {
+            request.url
+        }
         val okHttpRequestBuilder = Request.Builder()
-                .url(request.url)
+                .url(targetUrl)
                 .method(request.requestMethod, null)
         request.headers.entries.forEach {
             okHttpRequestBuilder.addHeader(it.key, it.value)
@@ -77,68 +82,74 @@ open class OkHttpDownloader @JvmOverloads constructor(
                     .build()
         }
         var okHttpResponse = client.newCall(okHttpRequest).execute()
-        var responseHeaders = okHttpResponse.headers.toMultimap()
-        var code = okHttpResponse.code
-        if ((code == HttpURLConnection.HTTP_MOVED_TEMP
-                        || code == HttpURLConnection.HTTP_MOVED_PERM
-                        || code == HttpURLConnection.HTTP_SEE_OTHER) && getHeaderValue(responseHeaders, "Location") != null) {
-            val location = getHeaderValue(responseHeaders, "Location") ?: ""
-            // Location may be relative; resolve it against the url that produced the redirect.
-            val redirectUrl = okHttpResponse.request.url.resolve(location)?.toString() ?: location
-            okHttpRequest = onPreClientExecute(client, getRedirectedServerRequest(request, redirectUrl))
-            if (okHttpRequest.header("Referer") == null) {
-                val referer = getRefererFromUrl(request.url)
-                okHttpRequest = okHttpRequest.newBuilder()
-                        .addHeader("Referer", referer)
-                        .build()
+        try {
+            var responseHeaders = okHttpResponse.headers.toMultimap()
+            var code = okHttpResponse.code
+            if ((code == HttpURLConnection.HTTP_MOVED_TEMP
+                            || code == HttpURLConnection.HTTP_MOVED_PERM
+                            || code == HttpURLConnection.HTTP_SEE_OTHER) && getHeaderValue(responseHeaders, "Location") != null) {
+                val location = getHeaderValue(responseHeaders, "Location") ?: ""
+                // Location may be relative; resolve it against the url that produced the redirect.
+                val redirectUrl = okHttpResponse.request.url.resolve(location)?.toString() ?: location
+                okHttpRequest = onPreClientExecute(client, getRedirectedServerRequest(request, redirectUrl))
+                if (okHttpRequest.header("Referer") == null) {
+                    val referer = getRefererFromUrl(request.url)
+                    okHttpRequest = okHttpRequest.newBuilder()
+                            .addHeader("Referer", referer)
+                            .build()
+                }
+                try {
+                    okHttpResponse.close()
+                } catch (e: Exception) {
+                    Log.d("OkHttpDownloader", "Failed closing redirect response: ${e.message}")
+                }
+                okHttpResponse = client.newCall(okHttpRequest).execute()
+                responseHeaders = okHttpResponse.headers.toMultimap()
+                code = okHttpResponse.code
             }
-            try {
-                okHttpResponse.close()
-            } catch (e: Exception) {
-                Log.d(e.message, "Failed executing request.")
+
+            val success = okHttpResponse.isSuccessful
+            val contentLength = getContentLengthFromHeader(responseHeaders, -1L)
+            val byteStream: InputStream? = okHttpResponse.body?.byteStream()
+            val errorResponseString: String? = if (!success) {
+                copyStreamToString(byteStream, false)
+            } else {
+                null
             }
-            okHttpResponse = client.newCall(okHttpRequest).execute()
-            responseHeaders = okHttpResponse.headers.toMultimap()
-            code = okHttpResponse.code
+
+            val hash = getContentHash(responseHeaders.toMutableMap())
+
+            val acceptsRanges = acceptRanges(code, responseHeaders)
+
+            onServerResponse(request, Downloader.Response(
+                    code = code,
+                    isSuccessful = success,
+                    contentLength = contentLength,
+                    byteStream = null,
+                    request = request,
+                    hash = hash,
+                    responseHeaders = responseHeaders,
+                    acceptsRanges = acceptsRanges,
+                    errorResponse = errorResponseString))
+
+            val response = Downloader.Response(
+                    code = code,
+                    isSuccessful = success,
+                    contentLength = contentLength,
+                    byteStream = byteStream,
+                    request = request,
+                    hash = hash,
+                    responseHeaders = responseHeaders,
+                    acceptsRanges = acceptsRanges,
+                    errorResponse = errorResponseString)
+
+            connections[response] = okHttpResponse
+            return response
+        } catch (e: Exception) {
+            // Without this a failure after the call (reading the error body, a listener) leaked the response.
+            closeResponse(okHttpResponse)
+            throw e
         }
-
-        val success = okHttpResponse.isSuccessful
-        val contentLength = getContentLengthFromHeader(responseHeaders, -1L)
-        val byteStream: InputStream? = okHttpResponse.body?.byteStream()
-        val errorResponseString: String? = if (!success) {
-            copyStreamToString(byteStream, false)
-        } else {
-            null
-        }
-
-        val hash = getContentHash(responseHeaders.toMutableMap())
-
-        val acceptsRanges = acceptRanges(code, responseHeaders)
-
-        onServerResponse(request, Downloader.Response(
-                code = code,
-                isSuccessful = success,
-                contentLength = contentLength,
-                byteStream = null,
-                request = request,
-                hash = hash,
-                responseHeaders = responseHeaders,
-                acceptsRanges = acceptsRanges,
-                errorResponse = errorResponseString))
-
-        val response = Downloader.Response(
-                code = code,
-                isSuccessful = success,
-                contentLength = contentLength,
-                byteStream = byteStream,
-                request = request,
-                hash = hash,
-                responseHeaders = responseHeaders,
-                acceptsRanges = acceptsRanges,
-                errorResponse = errorResponseString)
-
-        connections[response] = okHttpResponse
-        return response
     }
 
     override fun getContentHash(responseHeaders: MutableMap<String, List<String>>): String {
@@ -146,18 +157,19 @@ open class OkHttpDownloader @JvmOverloads constructor(
     }
 
     override fun disconnect(response: Downloader.Response) {
-        if (connections.contains(response)) {
-            val okHttpResponse = connections[response]
-            connections.remove(response)
+        val okHttpResponse = connections.remove(response)
+        if (okHttpResponse != null) {
             closeResponse(okHttpResponse)
         }
     }
 
     override fun close() {
-        connections.entries.forEach {
-            closeResponse(it.value)
+        synchronized(connections) {
+            connections.entries.forEach {
+                closeResponse(it.value)
+            }
+            connections.clear()
         }
-        connections.clear()
     }
 
     private fun closeResponse(response: Response?) {

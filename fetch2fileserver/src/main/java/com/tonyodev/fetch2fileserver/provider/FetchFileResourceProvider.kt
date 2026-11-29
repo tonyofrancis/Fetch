@@ -31,9 +31,10 @@ class FetchFileResourceProvider(private val client: Socket,
     private var clientRequest: FileRequest? = null
     private var persistConnection = true
     private val persistentRunnable = Runnable {
-        interrupted = true
+        interrupt()
     }
     private val sessionId = UUID.randomUUID().toString()
+    @Volatile
     private var fileResource: FileResource? = null
     /** True once any response frame went out for the current request. Nothing else may follow it. */
     @Volatile
@@ -77,9 +78,13 @@ class FetchFileResourceProvider(private val client: Socket,
                                         val catalog = fileResourceProviderDelegate.getCatalog(request.page, request.size)
                                         val data = catalog.toByteArray(Charsets.UTF_8)
                                         if (!interrupted) {
-                                            val contentLength = (if (request.rangeEnd == -1L) data.size.toLong() else request.rangeEnd) - request.rangeStart
+                                            // Clamp the requested range to the data, so a bad range can't index past it.
+                                            val safeStart = request.rangeStart.coerceIn(0L, data.size.toLong())
+                                            val safeEnd = (if (request.rangeEnd == -1L) data.size.toLong() else request.rangeEnd)
+                                                    .coerceIn(safeStart, data.size.toLong())
+                                            val contentLength = safeEnd - safeStart
                                             sendCatalogResponse(contentLength, getMd5String(data))
-                                            transporter.sendRawBytes(data, request.rangeStart.toInt(), contentLength.toInt())
+                                            transporter.sendRawBytes(data, safeStart.toInt(), contentLength.toInt())
                                         }
                                         transferring = false
                                     }
@@ -89,23 +94,38 @@ class FetchFileResourceProvider(private val client: Socket,
                                     if (!interrupted) {
                                         if (fileResource != null) {
                                             this.fileResource = fileResource
+                                            // Ranges are clamped to the resource so a bad request can't produce a negative
+                                            // length or read past the end. rangeEnd stays exclusive.
+                                            val totalLength: Long
                                             inputResourceWrapper = fileResourceProviderDelegate.getFileInputResourceWrapper(sessionId, request, fileResource, request.rangeStart)
                                             if (inputResourceWrapper == null) {
                                                 if (fileResource.id == FileRequest.CATALOG_ID) {
                                                     val catalog = fileResource.extras.getString("data", "{}").toByteArray(Charsets.UTF_8)
-                                                    fileResource.length = if (request.rangeEnd == -1L) catalog.size.toLong() else request.rangeEnd
+                                                    totalLength = catalog.size.toLong()
+                                                    val safeStart = request.rangeStart.coerceIn(0L, totalLength)
+                                                    val safeEnd = (if (request.rangeEnd == -1L) totalLength else request.rangeEnd)
+                                                            .coerceIn(safeStart, totalLength)
+                                                    fileResource.length = safeEnd
                                                     fileResource.md5 = getMd5String(catalog)
-                                                    inputResourceWrapper = fileResolver.getCatalogInputWrapper(catalog, request, fileResource)
+                                                    val clampedRequest = request.copy(rangeStart = safeStart, rangeEnd = safeEnd)
+                                                    inputResourceWrapper = fileResolver.getCatalogInputWrapper(catalog, clampedRequest, fileResource)
                                                 } else {
+                                                    totalLength = fileResource.length
+                                                    val safeStart = request.rangeStart.coerceIn(0L, maxOf(0L, totalLength))
                                                     inputResourceWrapper = fileResolver.getInputWrapper(fileResource)
-                                                    inputResourceWrapper?.setReadOffset(request.rangeStart)
+                                                    inputResourceWrapper?.setReadOffset(safeStart)
                                                 }
+                                            } else {
+                                                totalLength = fileResource.length
                                             }
                                             if (!interrupted) {
                                                 transferring = true
                                                 var reportingStopTime: Long
                                                 val byteArray = ByteArray(FileResourceTransporter.BUFFER_SIZE)
-                                                val contentLength = (if (request.rangeEnd == -1L) fileResource.length else request.rangeEnd) - request.rangeStart
+                                                val safeStart = request.rangeStart.coerceIn(0L, maxOf(0L, totalLength))
+                                                val safeEnd = (if (request.rangeEnd == -1L) totalLength else request.rangeEnd)
+                                                        .coerceIn(safeStart, maxOf(safeStart, totalLength))
+                                                val contentLength = safeEnd - safeStart
                                                 var remainderBytes = contentLength
                                                 sendFileResourceResponse(contentLength, fileResource.md5)
                                                 var reportingStartTime = System.nanoTime()
@@ -121,8 +141,10 @@ class FetchFileResourceProvider(private val client: Socket,
                                                         remainderBytes.toInt()
                                                     }
                                                     transporter.sendRawBytes(byteArray, 0, streamBytes)
+                                                    // Counted for the final, truncated chunk too, or a range ending mid-buffer
+                                                    // never reached 0 and never reported onComplete.
+                                                    remainderBytes -= streamBytes
                                                     if (read != -1) {
-                                                        remainderBytes -= streamBytes
                                                         reportingStopTime = System.nanoTime()
                                                         val hasReportingTimeElapsed = hasIntervalTimeElapsed(reportingStartTime,
                                                                 reportingStopTime, progressReportingInMillis)
@@ -165,6 +187,7 @@ class FetchFileResourceProvider(private val client: Socket,
                         sendInvalidResponse(HttpURLConnection.HTTP_BAD_REQUEST)
                     }
                     clientRequest = null
+                    this.fileResource = null
                 }
             } catch (e: Exception) {
                 logger.e("FetchFileServerProvider - ${e.message}")

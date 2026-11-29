@@ -2,6 +2,8 @@ package com.tonyodev.fetch2fileserver.database
 
 import androidx.room.*
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.Closeable
 
 class FetchFileResourceInfoDatabase(context: Context,
@@ -92,10 +94,14 @@ class FetchFileResourceInfoDatabase(context: Context,
                 fileResourceInfoDao.get()
             } else {
                 // The offset must use the page size actually requested. Using MAX_PAGE_SIZE skipped items
-                // whenever a client asked for smaller pages.
+                // whenever a client asked for smaller pages. Size 0 (the client default) means a full page.
                 val pageSize = if (size <= 0) FileResourceInfoDatabase.MAX_PAGE_SIZE else minOf(size, FileResourceInfoDatabase.MAX_PAGE_SIZE)
-                val offset = maxOf(page, 0) * pageSize
-                fileResourceInfoDao.getPage(pageSize, offset)
+                val offset = maxOf(page, 0).toLong() * pageSize
+                if (offset > Int.MAX_VALUE) {
+                    emptyList()
+                } else {
+                    fileResourceInfoDao.getPage(pageSize, offset.toInt())
+                }
             }
         }
     }
@@ -104,25 +110,24 @@ class FetchFileResourceInfoDatabase(context: Context,
         synchronized(lock) {
             throwExceptionIfClosed()
             val fileResources = getAll(page, size)
-            // Built with org.json so names with quotes or backslashes don't break the catalog for every client.
-            val catalog = org.json.JSONArray()
+            val catalogArray = JSONArray()
             fileResources.forEach { fileResource ->
-                val extras = try {
-                    org.json.JSONObject(fileResource.extras)
-                } catch (e: Exception) {
-                    org.json.JSONObject()
-                }
-                catalog.put(org.json.JSONObject()
-                        .put("id", fileResource.id)
-                        .put("name", fileResource.name)
-                        .put("length", fileResource.length)
-                        .put("extras", extras)
-                        .put("md5", fileResource.md5))
+                val item = JSONObject()
+                item.put("id", fileResource.id)
+                item.put("name", fileResource.name)
+                item.put("length", fileResource.length)
+                item.put("extras", try {
+                    JSONObject(fileResource.extras)
+                } catch (_: Exception) {
+                    JSONObject()
+                })
+                item.put("md5", fileResource.md5)
+                catalogArray.put(item)
             }
-            return org.json.JSONObject()
-                    .put("catalog", catalog)
-                    .put("size", fileResources.size)
-                    .toString()
+            val root = JSONObject()
+            root.put("catalog", catalogArray)
+            root.put("size", fileResources.size)
+            return root.toString()
         }
     }
 

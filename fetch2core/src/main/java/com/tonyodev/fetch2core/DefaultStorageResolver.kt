@@ -11,7 +11,7 @@ open class DefaultStorageResolver(
         /* Context*/
         protected val context: Context,
         /**The default temp directory used by Fetch for Parallel Downloaders.*/
-        private val defaultTempDir: String) : StorageResolver {
+        protected val defaultTempDir: String) : StorageResolver {
 
     override fun createFile(file: String, increment: Boolean): String {
         return createFileAtPath(file, increment, context)
@@ -38,10 +38,12 @@ open class DefaultStorageResolver(
         return try {
             if (isUriPath(file)) {
                 val uri = Uri.parse(file)
-                if (uri.scheme == "file") {
-                    File(uri.path ?: file).exists()
-                } else {
-                    context.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
+                when (uri.scheme) {
+                    "file" -> {
+                        val path = uri.path ?: return false
+                        File(path).exists()
+                    }
+                    else -> context.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
                 }
             } else {
                 File(file).exists()

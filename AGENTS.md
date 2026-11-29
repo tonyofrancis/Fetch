@@ -235,9 +235,10 @@ Run `./gradlew testDebugUnitTest` before proposing any change. It needs no devic
   open-ended range: the file server's `rangeEnd` is exclusive and its length is the bytes it sends.
 - minSdk is 23: check new JDK APIs against it (`./gradlew :fetch2core:lintDebug`, issue `NewApi`). For example
   use `android.util.Base64`, not `java.util.Base64` (API 26).
-- The HTTP `Range` end sent for parallel slices is one byte past the slice end (`endBytes` is exclusive, HTTP is
-  inclusive). It is harmless: the extra byte is ignored. FetchFileServer treats `rangeEnd` as exclusive, so don't
-  "fix" only one side, or older servers and clients will disagree.
+- Slice ranges: `FileSlice.endBytes` is exclusive. HTTP requests send `endBytes - 1` (HTTP `Range` ends are inclusive),
+  and `FetchFileServerDownloader` adds the 1 back, because FetchFileServer's `rangeEnd` is exclusive. The bytes on
+  the wire to the file server are the same as in older versions, so old servers and clients still agree. Change
+  both sides together or neither.
 - `Error` enum values carry mutable `throwable` / `httpResponse` fields. They are shared singletons, so concurrent
   failures can overwrite each other's throwable. Don't rely on them for anything but logging.
 - Renaming a completed download goes through `StorageResolver.renameFileAndGetNewPath`, not `renameFile`: SAF

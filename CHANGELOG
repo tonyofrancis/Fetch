@@ -118,6 +118,25 @@ Fixes for reported GitHub issues and a second review
     returns, and a removeListener that arrives before a queued addListener cancels it.
 73. NetworkInfoProvider logs a failure to register for network changes instead of failing silently.
 
+Merged from the 3.4.1 review fixes
+74. HttpUrlConnectionDownloader closes the connection when a request throws, and follows 307/308 redirects.
+75. Parallel HTTP slices request an exact (inclusive) Range end. Requests to FetchFileServer are unchanged.
+76. Enqueueing with INCREMENT_FILE_NAME no longer interrupts the running download of the original file.
+77. enqueueBatch updates downloads that already exist and reports completed ones instead of dropping them.
+78. Zero-byte files complete instead of failing.
+79. LAN-only Wi-Fi and Ethernet networks without the INTERNET capability count as connected (captive portals still
+    don't), and UNMETERED requires a connection.
+80. Notification action request codes no longer collide between downloads and groups, group summaries show titles,
+    and trimming the notification cache keeps notifications of running downloads.
+81. onDownloadBlockUpdated is delivered on the main thread like every other listener callback.
+82. Closing the last instance of a namespace also stops its notification thread.
+83. The priority queue no longer schedules two ticks on start/resume.
+84. updateExtras wrote the literal '?' instead of the extras; fixed, and the transaction is always ended.
+85. HandlerWrapper refuses to hand out a worker looper after close.
+86. FetchFileServer: removing a file resource interrupts every client serving it, out-of-range requests are
+    clamped, a range ending mid-buffer completes, and a failed cleanup no longer leaks the database or thread.
+87. RxFetch runs its work on the namespace scheduler and iterates observers on a snapshot.
+
 Androidx version 3.4.1
 1. Fix for slow download start on Android 14+. Removed dependency on broadcast receiver
 

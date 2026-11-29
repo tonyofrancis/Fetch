@@ -18,6 +18,7 @@ fun getErrorFromThrowable(throwable: Throwable): Error {
         else -> error
     }
     error.throwable = throwable
+    error.httpResponse = null
     return error
 }
 
@@ -27,28 +28,29 @@ fun getErrorFromMessage(message: String?): Error {
     } else if (message.equals(REQUEST_WITH_FILE_PATH_ALREADY_EXIST, true)
             || message.contains(FAILED_TO_ENQUEUE_REQUEST_FILE_FOUND, true)) {
         Error.REQUEST_WITH_FILE_PATH_ALREADY_EXIST
+    } else if (message.equals(FAILED_TO_ENQUEUE_REQUEST, true)) {
+        Error.REQUEST_ALREADY_EXIST
     } else if (message.contains(UNIQUE_ID_DATABASE)) {
         Error.REQUEST_WITH_ID_ALREADY_EXIST
     } else if (message.contains(EMPTY_RESPONSE_BODY, true)) {
         Error.EMPTY_RESPONSE_FROM_SERVER
-    } else if (message.equals(FNC, ignoreCase = true) || message.equals(ENOENT, ignoreCase = true)) {
+    } else if (message.equals(FNC, ignoreCase = true) || message.contains(ENOENT, ignoreCase = true)) {
         Error.FILE_NOT_CREATED
     } else if (message.contains(ETIMEDOUT, ignoreCase = true)
             || message.contains(CONNECTION_TIMEOUT, ignoreCase = true)
             || message.contains(SOFTWARE_ABORT_CONNECTION, ignoreCase = true)
             || message.contains(READ_TIME_OUT, ignoreCase = true)) {
         Error.CONNECTION_TIMED_OUT
-    } else if (message.equals(IO404, ignoreCase = true) || message.contains(NO_ADDRESS_HOSTNAME)) {
+    } else if (message.equals(IO404, ignoreCase = true)) {
         Error.HTTP_NOT_FOUND
-    } else if (message.contains(HOST_RESOLVE_ISSUE)) {
+    } else if (message.contains(HOST_RESOLVE_ISSUE, ignoreCase = true)
+            || message.contains(NO_ADDRESS_HOSTNAME, ignoreCase = true)) {
         Error.UNKNOWN_HOST
-    } else if (message.equals(EACCES, ignoreCase = true)) {
+    } else if (message.contains(EACCES, ignoreCase = true)) {
         Error.WRITE_PERMISSION_DENIED
-    } else if (message.equals(ENOSPC, ignoreCase = true)
-            || message.equals(DATABASE_DISK_FULL, ignoreCase = true)) {
+    } else if (message.contains(ENOSPC, ignoreCase = true)
+            || message.contains(DATABASE_DISK_FULL, ignoreCase = true)) {
         Error.NO_STORAGE_SPACE
-    } else if (message.equals(FAILED_TO_ENQUEUE_REQUEST, true)) {
-        Error.REQUEST_ALREADY_EXIST
     } else if (message.equals(DOWNLOAD_NOT_FOUND, true)) {
         Error.DOWNLOAD_NOT_FOUND
     } else if (message.equals(FETCH_DATABASE_ERROR, true)) {

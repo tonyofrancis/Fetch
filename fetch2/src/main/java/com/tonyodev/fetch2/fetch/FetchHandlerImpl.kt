@@ -15,6 +15,7 @@ import com.tonyodev.fetch2.helper.PriorityListProcessor
 import com.tonyodev.fetch2.provider.GroupInfoProvider
 import com.tonyodev.fetch2.util.*
 import com.tonyodev.fetch2core.*
+import java.io.File
 import java.io.IOException
 import java.util.*
 
@@ -68,22 +69,35 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
 
     override fun enqueueBatch(requests: List<Request>): List<Pair<DownloadInfo, Boolean>> {
         val downloadInfos = mutableListOf<DownloadInfo>()
+        val existingUpdates = mutableListOf<DownloadInfo>()
+        val results = mutableListOf<Pair<DownloadInfo, Boolean>>()
         requests.forEach {
             val downloadInfo = it.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
 
             downloadInfo.namespace = namespace
             val existing = prepareDownloadInfoForEnqueue(downloadInfo)
-            downloadInfo.status = if (it.downloadOnEnqueue) {
-                Status.QUEUED
+            if (downloadInfo.status != Status.COMPLETED) {
+                downloadInfo.status = if (it.downloadOnEnqueue) {
+                    Status.QUEUED
+                } else {
+                    Status.ADDED
+                }
+                if (!existing) {
+                    downloadInfos.add(downloadInfo)
+                } else {
+                    existingUpdates.add(downloadInfo)
+                }
             } else {
-                Status.ADDED
-            }
-
-            if (downloadInfo.status != Status.COMPLETED && !existing) {
-                downloadInfos.add(downloadInfo)
+                results.add(Pair(downloadInfo, true))
             }
         }
-        val results = fetchDatabaseManagerWrapper.insert(downloadInfos)
+        if (downloadInfos.isNotEmpty()) {
+            results.addAll(fetchDatabaseManagerWrapper.insert(downloadInfos))
+        }
+        if (existingUpdates.isNotEmpty()) {
+            fetchDatabaseManagerWrapper.update(existingUpdates)
+            existingUpdates.forEach { results.add(Pair(it, true)) }
+        }
         startPriorityQueueIfNotStarted()
         return results
     }
@@ -134,7 +148,13 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                 && fetchDatabaseManagerWrapper.getByFile(downloadInfo.file) != null) {
             throw FetchException(REQUEST_WITH_FILE_PATH_ALREADY_EXIST)
         }
-        cancelDownloadsIfDownloading(listOf(downloadInfo))
+        // Only actions that change the existing download may interrupt it. INCREMENT_FILE_NAME gets a new file
+        // (and id), so the download already running for the original path must keep going.
+        val modifiesExisting = downloadInfo.enqueueAction == EnqueueAction.UPDATE_ACCORDINGLY
+                || downloadInfo.enqueueAction == EnqueueAction.REPLACE_EXISTING
+        if (modifiesExisting) {
+            cancelDownloadsIfDownloading(listOf(downloadInfo))
+        }
         var existingDownload = fetchDatabaseManagerWrapper.getByFile(downloadInfo.file)
         if (existingDownload == null) {
             if (downloadInfo.enqueueAction != EnqueueAction.INCREMENT_FILE_NAME) {
@@ -142,7 +162,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                     storageResolver.createFile(downloadInfo.file)
                 }
             }
-        } else {
+        } else if (modifiesExisting) {
             cancelDownloadsIfDownloading(listOf(existingDownload))
             existingDownload = fetchDatabaseManagerWrapper.getByFile(downloadInfo.file)
             if (existingDownload != null && existingDownload.status == Status.DOWNLOADING) {
@@ -161,10 +181,8 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                         logger.e(e.message ?: "", e)
                     }
                     existingDownload = null
-                    if (downloadInfo.enqueueAction != EnqueueAction.INCREMENT_FILE_NAME) {
-                        if (createFileOnEnqueue) {
-                            storageResolver.createFile(downloadInfo.file)
-                        }
+                    if (createFileOnEnqueue) {
+                        storageResolver.createFile(downloadInfo.file)
                     }
                 }
             }
@@ -617,11 +635,14 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                     var counterBytes = 0L
                     val downloadBlocksList = mutableListOf<DownloadBlockInfo>()
                     for (position in 1..fileSliceInfo.slicingCount) {
+                        if (counterBytes >= download.total) {
+                            break
+                        }
                         val startBytes = counterBytes
                         val endBytes = if (fileSliceInfo.slicingCount == position) {
                             download.total
                         } else {
-                            counterBytes + fileSliceInfo.bytesPerFileSlice
+                            minOf(counterBytes + fileSliceInfo.bytesPerFileSlice, download.total)
                         }
                         counterBytes = endBytes
                         val downloadBlockInfo = DownloadBlockInfo()

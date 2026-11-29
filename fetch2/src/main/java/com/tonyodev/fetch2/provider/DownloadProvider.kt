@@ -25,7 +25,7 @@ class DownloadProvider(private val fetchDatabaseManagerWrapper: FetchDatabaseMan
     }
 
     fun getByGroupReplace(group: Int, download: Download): List<Download> {
-        val downloads = getByGroup(group) as ArrayList
+        val downloads = getByGroup(group).toMutableList()
         val index = downloads.indexOfFirst { it.id == download.id }
         if (index != -1) {
             downloads[index] = download

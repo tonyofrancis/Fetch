@@ -12,9 +12,10 @@ import com.tonyodev.fetch2.database.migration.Migration
 import com.tonyodev.fetch2.exception.FetchException
 import com.tonyodev.fetch2.fetch.LiveSettings
 import com.tonyodev.fetch2.util.defaultNoError
-import com.tonyodev.fetch2core.StorageResolver
+import com.tonyodev.fetch2core.DefaultStorageResolver
 import com.tonyodev.fetch2core.Extras
 import com.tonyodev.fetch2core.Logger
+import com.tonyodev.fetch2core.StorageResolver
 
 
 class FetchDatabaseManagerImpl(context: Context,
@@ -24,6 +25,22 @@ class FetchDatabaseManagerImpl(context: Context,
                                private val liveSettings: LiveSettings,
                                private val fileExistChecksEnabled: Boolean,
                                private val defaultStorageResolver: StorageResolver) : FetchDatabaseManager<DownloadInfo> {
+
+    constructor(context: Context,
+                namespace: String,
+                logger: Logger,
+                migrations: Array<Migration>,
+                liveSettings: LiveSettings,
+                fileExistChecksEnabled: Boolean,
+                defaultStorageResolver: DefaultStorageResolver) : this(
+            context = context,
+            namespace = namespace,
+            logger = logger,
+            migrations = migrations,
+            liveSettings = liveSettings,
+            fileExistChecksEnabled = fileExistChecksEnabled,
+            defaultStorageResolver = defaultStorageResolver as StorageResolver
+    )
 
     @Volatile
     private var closed = false

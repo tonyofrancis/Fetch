@@ -431,7 +431,11 @@ class ListenerCoordinator(val namespace: String,
                         if (fetchListener == null) {
                             iterator.remove()
                         } else {
-                            fetchListener.onDownloadBlockUpdated(download, downloadBlock, totalBlocks)
+                            uiHandler.post {
+                                if (isRegistered(fetchListener)) {
+                                    fetchListener.onDownloadBlockUpdated(download, downloadBlock, totalBlocks)
+                                }
+                            }
                         }
                     }
                 }
@@ -445,7 +449,11 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onDownloadBlockUpdated(groupId, download, downloadBlock, totalBlocks, fetchGroup)
+                                uiHandler.post {
+                                    if (isRegistered(fetchListener)) {
+                                        fetchListener.onDownloadBlockUpdated(groupId, download, downloadBlock, totalBlocks, fetchGroup)
+                                    }
+                                }
                             }
                         }
                     }
@@ -873,6 +881,15 @@ class ListenerCoordinator(val namespace: String,
             // work already queued, such as cancelling ongoing notifications during close; removing pending
             // messages first dropped that and left notifications with dead buttons.
             fetchNotificationHandler.looper.quitSafely()
+        }
+    }
+
+    fun close() {
+        synchronized(lock) {
+            try {
+                fetchNotificationHandler.looper.quitSafely()
+            } catch (_: Exception) {
+            }
         }
     }
 

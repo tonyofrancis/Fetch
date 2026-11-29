@@ -34,6 +34,7 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
     private val lock = Any()
     private var executor: ExecutorService? = getNewDownloadExecutorService(concurrentLimit)
 
+    @Volatile
     var priorityBackoffResetCallback: PriorityBackoffResetCallback? = null
 
     @Volatile
@@ -130,7 +131,7 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
             if (runTokens[downloadId] === runToken) {
                 runTokens.remove(downloadId)
                 currentDownloadsMap.remove(downloadId)
-                downloadCounter -= 1
+                downloadCounter = maxOf(0, downloadCounter - 1)
                 downloadManagerCoordinator.removeFileDownloader(downloadId)
             }
         }
@@ -152,7 +153,7 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
         // the worker skip the download instead of running it after a pause/cancel/delete.
         val fileDownloader = currentDownloadsMap.remove(downloadId)
         runTokens.remove(downloadId)
-        downloadCounter -= 1
+        downloadCounter = maxOf(0, downloadCounter - 1)
         downloadManagerCoordinator.removeFileDownloader(downloadId)
         if (fileDownloader != null) {
             fileDownloader.interrupted = true
@@ -183,7 +184,11 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                         }
                     }
         }
-        currentDownloadsMap.values.forEach { it?.interrupted = true }
+        currentDownloadsMap.forEach { (id, fileDownloader) ->
+            fileDownloader?.interrupted = true
+            // Also covers downloads whose FileDownloader isn't created yet (null entries).
+            downloadManagerCoordinator.removeFileDownloader(id)
+        }
         currentDownloadsMap.clear()
         runTokens.clear()
         downloadCounter = 0
@@ -196,8 +201,8 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                     if (fileDownloader != null) {
                         fileDownloader.terminated = true
                         logger.d("DownloadManager terminated download ${fileDownloader.download}")
-                        downloadManagerCoordinator.removeFileDownloader(it.key)
                     }
+                    downloadManagerCoordinator.removeFileDownloader(it.key)
                 }
         currentDownloadsMap.clear()
         runTokens.clear()

@@ -11,7 +11,7 @@ class HandlerWrapper(val namespace: String,
     private var closed = false
     private var usageCounter = 0
     /** True when the app supplied the handler. Its thread belongs to the app, so close() must not quit it. */
-    private val ownsHandler = backgroundHandler == null
+    private val isCustomBackgroundHandler = backgroundHandler != null
     private val handler = backgroundHandler ?: run {
         val handlerThread = HandlerThread(namespace)
         handlerThread.start()
@@ -91,6 +91,9 @@ class HandlerWrapper(val namespace: String,
 
     fun getWorkTaskLooper(): Looper {
         return synchronized(lock) {
+            if (closed) {
+                throw IllegalStateException("HandlerWrapper is already closed.")
+            }
             val workerHandler = workerTaskHandler
             if (workerHandler == null) {
                 val newHandler = getNewWorkerTaskHandler()
@@ -112,13 +115,13 @@ class HandlerWrapper(val namespace: String,
         synchronized(lock) {
             if (!closed) {
                 closed = true
-                try {
-                    if (ownsHandler) {
+                if (!isCustomBackgroundHandler) {
+                    try {
                         handler.removeCallbacksAndMessages(null)
                         handler.looper.quit()
-                    }
-                } catch (_: Exception) {
+                    } catch (_: Exception) {
 
+                    }
                 }
                 try {
                     val workerHandler = workerTaskHandler

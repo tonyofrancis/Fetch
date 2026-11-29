@@ -117,9 +117,18 @@ class FetchFileServerImpl(context: Context,
     }
 
     private fun processClient(clientSocket: Socket) {
-        if (!isTerminated) {
-            var fileResourceProvider: FetchFileResourceProvider? = null
-            try {
+        var fileResourceProvider: FetchFileResourceProvider? = null
+        try {
+            // Checked and registered under the lock shutDown() holds, so a client accepted while the server
+            // shuts down is either closed here or seen (and finished) by shutDown, never left running.
+            synchronized(lock) {
+                if (isTerminated) {
+                    try {
+                        clientSocket.close()
+                    } catch (_: Exception) {
+                    }
+                    return
+                }
                 fileResourceProvider = FetchFileResourceProvider(
                         client = clientSocket,
                         fileResourceProviderDelegate = fileResourceProviderDelegate,
@@ -128,19 +137,16 @@ class FetchFileServerImpl(context: Context,
                         progressReportingInMillis = progressReportingInMillis,
                         persistentTimeoutInMillis = persistentTimeoutInMillis,
                         fileResolver = fileResolver
-                )
-                fileResourceProviderMap[fileResourceProvider.id] = fileResourceProvider
-                fileResourceProvider.execute()
-            } catch (e: Exception) {
-                logger.e(TAG + "- ${e.message}")
-                try {
-                    clientSocket.close()
-                } catch (_: Exception) {
-                }
-                if (fileResourceProvider != null) {
-                    fileResourceProviderDelegate.onFinished(fileResourceProvider.id)
-                }
+                ).also { fileResourceProviderMap[it.id] = it }
             }
+            fileResourceProvider?.execute()
+        } catch (e: Exception) {
+            logger.e(TAG + "- ${e.message}")
+            try {
+                clientSocket.close()
+            } catch (_: Exception) {
+            }
+            fileResourceProvider?.let { fileResourceProviderDelegate.onFinished(it.id) }
         }
     }
 
@@ -270,7 +276,12 @@ class FetchFileServerImpl(context: Context,
         try {
             if (clearFileResourcesDatabaseOnShutdown) {
                 postIo {
-                    fileResourceServerDatabase.deleteAll()
+                    // A failed delete must not skip closing the database and quitting the io thread.
+                    try {
+                        fileResourceServerDatabase.deleteAll()
+                    } catch (e: Exception) {
+                        logger.e(TAG + "- ${e.message}")
+                    }
                     try {
                         fileResourceServerDatabase.close()
                     } catch (e: Exception) {
@@ -389,12 +400,10 @@ class FetchFileServerImpl(context: Context,
             throwIfTerminated()
             postIo {
                 fileResourceServerDatabase.delete(fileResource.toFileResourceInfo())
-                val iterator = fileResourceProviderMap.iterator()
-                while (iterator.hasNext()) {
-                    val provider = iterator.next().value
+                // Every client serving the resource is stopped, not just the first one found.
+                fileResourceProviderMap.values.forEach { provider ->
                     if (provider.isServingFileResource(fileResource)) {
                         provider.interrupt()
-                        break
                     }
                 }
             }
@@ -416,13 +425,10 @@ class FetchFileServerImpl(context: Context,
             throwIfTerminated()
             postIo {
                 fileResourceServerDatabase.delete(fileResources.map { it.toFileResourceInfo() })
-                fileResources.forEach {
-                    val iterator = fileResourceProviderMap.iterator()
-                    while (iterator.hasNext()) {
-                        val provider = iterator.next().value
-                        if (provider.isServingFileResource(it)) {
+                fileResources.forEach { resource ->
+                    fileResourceProviderMap.values.forEach { provider ->
+                        if (provider.isServingFileResource(resource)) {
                             provider.interrupt()
-                            break
                         }
                     }
                 }

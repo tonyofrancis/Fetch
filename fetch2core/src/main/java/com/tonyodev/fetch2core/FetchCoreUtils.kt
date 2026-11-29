@@ -81,13 +81,14 @@ fun getIncrementedFileIfOriginalExists(originalPath: String): File {
     var file = File(originalPath)
     var counter = 0
     if (file.exists()) {
-        val parentPath = "${file.parent}/"
+        val parentPath = file.parent?.let { "$it/" } ?: ""
         val extension = file.extension
+        val extSuffix = if (extension.isNotEmpty()) ".$extension" else ""
         val fileName: String = file.nameWithoutExtension
         while (file.exists()) {
             ++counter
             val newFileName = "$fileName ($counter)"
-            file = if (extension.isEmpty()) File("$parentPath$newFileName") else File("$parentPath$newFileName.$extension")
+            file = File("$parentPath$newFileName$extSuffix")
         }
     }
     createFile(file)
@@ -174,21 +175,36 @@ fun isFetchFileServerUrl(url: String): Boolean {
     }
 }
 
-fun getFetchFileServerPort(url: String): Int {
-    val colonIndex = url.lastIndexOf(":")
-    val modifiedUrl = url.substring(colonIndex + 1, url.length)
-    val firstSeparatorIndex = modifiedUrl.indexOf("/")
-    return if (firstSeparatorIndex == -1) {
-        modifiedUrl.toInt()
+private fun getFetchFileServerAuthority(url: String): String {
+    val doubleSepIndex = url.indexOf("//")
+    if (doubleSepIndex == -1) {
+        throw IllegalArgumentException("Invalid FetchFileServer URL: $url")
+    }
+    val authorityStart = doubleSepIndex + 2
+    val pathStart = url.indexOf("/", authorityStart)
+    return if (pathStart == -1) {
+        url.substring(authorityStart)
     } else {
-        modifiedUrl.substring(0, firstSeparatorIndex).toInt()
+        url.substring(authorityStart, pathStart)
     }
 }
 
+fun getFetchFileServerPort(url: String): Int {
+    val authority = getFetchFileServerAuthority(url)
+    val colonIndex = authority.lastIndexOf(":")
+    if (colonIndex == -1) {
+        throw IllegalArgumentException("Missing port in FetchFileServer URL: $url")
+    }
+    return authority.substring(colonIndex + 1).toInt()
+}
+
 fun getFetchFileServerHostAddress(url: String): String {
-    val firstIndexOfDoubleSep = url.indexOf("//")
-    val colonIndex = url.lastIndexOf(":")
-    return url.substring(firstIndexOfDoubleSep + 2, colonIndex)
+    val authority = getFetchFileServerAuthority(url)
+    val colonIndex = authority.lastIndexOf(":")
+    if (colonIndex == -1) {
+        throw IllegalArgumentException("Missing host/port in FetchFileServer URL: $url")
+    }
+    return authority.substring(0, colonIndex)
 }
 
 fun getFileResourceIdFromUrl(url: String): String {
@@ -199,13 +215,12 @@ fun getFileResourceIdFromUrl(url: String): String {
 fun getRangeForFetchFileServerRequest(range: String): Pair<Long, Long> {
     val firstIndex = range.lastIndexOf("=")
     val lastIndex = range.lastIndexOf("-")
-    val start = range.substring(firstIndex + 1, lastIndex).toLong()
-    val end = try {
-        range.substring(lastIndex + 1, range.length).toLong()
-    } catch (e: Exception) {
-        -1L
+    if (firstIndex == -1 || lastIndex <= firstIndex) {
+        return Pair(0L, -1L)
     }
-    return Pair(start, end)
+    val start = range.substring(firstIndex + 1, lastIndex).trim().toLongOrNull() ?: 0L
+    val end = range.substring(lastIndex + 1).trim().toLongOrNull() ?: -1L
+    return Pair(if (start < 0L) 0L else start, end)
 }
 
 @Suppress("ControlFlowWithEmptyBody")
@@ -228,8 +243,13 @@ fun getMd5String(bytes: ByteArray, start: Int = 0, length: Int = bytes.size): St
 }
 
 @Suppress("ControlFlowWithEmptyBody")
-fun getFileMd5String(file: String): String? {
-    val contentFile = File(file)
+fun getFileMd5Bytes(file: String): ByteArray? {
+    val resolvedPath = if (file.startsWith("file://")) {
+        Uri.parse(file).path ?: return null
+    } else {
+        file
+    }
+    val contentFile = File(resolvedPath)
     return try {
         val buffer = ByteArray(kotlin.io.DEFAULT_BUFFER_SIZE)
         val md = MessageDigest.getInstance("MD5")
@@ -237,15 +257,23 @@ fun getFileMd5String(file: String): String? {
         inputStream.use { dis ->
             while (dis.read(buffer) != -1);
         }
-        var md5: String = BigInteger(1, md.digest()).toString(16)
-        while (md5.length < 32) {
-            md5 = "0$md5"
-        }
-        md5
+        md.digest()
     } catch (e: Exception) {
         null
     }
 }
+
+fun getFileMd5String(file: String): String? {
+    val digest = getFileMd5Bytes(file) ?: return null
+    var md5: String = BigInteger(1, digest).toString(16)
+    while (md5.length < 32) {
+        md5 = "0$md5"
+    }
+    return md5
+}
+
+
+
 
 fun isParallelDownloadingSupported(code: Int, headers: Map<String, List<String>>): Boolean {
     return acceptRanges(code, headers)
@@ -304,6 +332,9 @@ fun acceptRanges(
             HEADER_ACCEPT_RANGE_LEGACY,
             HEADER_ACCEPT_RANGE_COMPAT
     )
+    if (acceptRangeValue?.equals("none", ignoreCase = true) == true) {
+        return false
+    }
     val transferValue = getHeaderValue(
             headers,
             HEADER_TRANSFER_ENCODING,
@@ -326,7 +357,7 @@ fun hasContentRangeTotal(headers: Map<String, List<String>>): Boolean {
     return (contentRange.substringAfterLast('/', "").trim().toLongOrNull() ?: -1L) >= 0L
 }
 
-fun getContentLengthFromHeader(headers: Map<String, List<String>>, defaultValue: Long): Long {
+fun getContentRangeTotal(headers: Map<String, List<String>>): Long {
     val contentRange = getHeaderValue(
             headers,
             HEADER_CONTENT_RANGE,
@@ -334,10 +365,14 @@ fun getContentLengthFromHeader(headers: Map<String, List<String>>, defaultValue:
             HEADER_CONTENT_RANGE_COMPAT
     )
     val lastIndexOf = contentRange?.lastIndexOf("/")
-    var contentLength = -1L
     if (lastIndexOf != null && lastIndexOf != -1 && lastIndexOf < contentRange.length) {
-        contentLength = contentRange.substring(lastIndexOf + 1).toLongOrNull() ?: -1L
+        return contentRange.substring(lastIndexOf + 1).trim().toLongOrNull() ?: -1L
     }
+    return -1L
+}
+
+fun getContentLengthFromHeader(headers: Map<String, List<String>>, defaultValue: Long): Long {
+    var contentLength = getContentRangeTotal(headers)
     if (contentLength == -1L) {
         contentLength = getHeaderValue(
                 headers,
@@ -354,9 +389,13 @@ fun getHeaderValue(
         vararg keys: String
 ): String? {
     for (key in keys) {
-        val value = headers[key]?.firstOrNull()
-        if (!value.isNullOrBlank()) {
-            return value
+        val exactValue = headers[key]?.firstOrNull()
+        if (!exactValue.isNullOrBlank()) {
+            return exactValue
+        }
+        val ciValue = headers.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value?.firstOrNull()
+        if (!ciValue.isNullOrBlank()) {
+            return ciValue
         }
     }
     return null

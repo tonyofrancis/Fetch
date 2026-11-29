@@ -67,75 +67,78 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         }
         var httpUrl = URL(request.url)
         var client = httpUrl.openConnection() as HttpURLConnection
-        onPreClientExecute(client, request)
-        if (client.getRequestProperty("Referer") == null) {
-            val referer = getRefererFromUrl(request.url)
-            client.addRequestProperty("Referer", referer)
-        }
-        client.connect()
-        var responseHeaders = getCleanedHeaders(client.headerFields)
-        var code = client.responseCode
-        // HttpURLConnection doesn't follow redirects that change protocol (http <-> https), so follow them here.
-        // A loop, not a single step: chains with more than one hop used to fail with REQUEST_NOT_SUCCESSFUL.
-        var redirects = 0
-        while (isRedirect(code) && getHeaderValue(responseHeaders, "Location") != null && redirects < MAX_REDIRECTS) {
-            redirects++
-            try {
-                client.disconnect()
-            } catch (_: Exception) {
-            }
-            // Resolve against the current url: a relative Location made URL(...) throw.
-            httpUrl = URL(httpUrl, getHeaderValue(responseHeaders, "Location") ?: "")
-            client = httpUrl.openConnection() as HttpURLConnection
+        try {
             onPreClientExecute(client, request)
             if (client.getRequestProperty("Referer") == null) {
                 val referer = getRefererFromUrl(request.url)
                 client.addRequestProperty("Referer", referer)
             }
             client.connect()
-            responseHeaders = getCleanedHeaders(client.headerFields)
-            code = client.responseCode
+            var responseHeaders = getCleanedHeaders(client.headerFields)
+            var code = client.responseCode
+            var redirectCount = 0
+            // HttpURLConnection doesn't follow redirects that change protocol (http <-> https), so follow them here.
+            // A loop, not a single step: chains with more than one hop used to fail with REQUEST_NOT_SUCCESSFUL.
+            while (redirectCount < MAX_REDIRECTS && isRedirect(code)) {
+                val location = getHeaderValue(responseHeaders, "Location") ?: break
+                redirectCount += 1
+                disconnectClient(client)
+                // Resolve against the current url: a relative Location made URL(...) throw.
+                httpUrl = URL(httpUrl, location)
+                client = httpUrl.openConnection() as HttpURLConnection
+                onPreClientExecute(client, request)
+                if (client.getRequestProperty("Referer") == null) {
+                    val referer = getRefererFromUrl(request.url)
+                    client.addRequestProperty("Referer", referer)
+                }
+                client.connect()
+                responseHeaders = getCleanedHeaders(client.headerFields)
+                code = client.responseCode
+            }
+            var success = false
+            var contentLength = -1L
+            var byteStream: InputStream? = null
+            var errorResponseString: String? = null
+            var hash = ""
+            if (isResponseOk(code)) {
+                success = true
+                contentLength = getContentLengthFromHeader(responseHeaders, contentLength)
+                byteStream = client.inputStream
+                hash = getContentHash(responseHeaders)
+            } else {
+                errorResponseString = copyStreamToString(client.errorStream, false)
+            }
+
+            val acceptsRanges = acceptRanges(code, responseHeaders)
+
+            onServerResponse(request, Downloader.Response(
+                    code = code,
+                    isSuccessful = success,
+                    contentLength = contentLength,
+                    byteStream = null,
+                    request = request,
+                    hash = hash,
+                    responseHeaders = responseHeaders,
+                    acceptsRanges = acceptsRanges,
+                    errorResponse = errorResponseString))
+
+            val response = Downloader.Response(
+                    code = code,
+                    isSuccessful = success,
+                    contentLength = contentLength,
+                    byteStream = byteStream,
+                    request = request,
+                    hash = hash,
+                    responseHeaders = responseHeaders,
+                    acceptsRanges = acceptsRanges,
+                    errorResponse = errorResponseString)
+
+            connections[response] = client
+            return response
+        } catch (e: Exception) {
+            disconnectClient(client)
+            throw e
         }
-        var success = false
-        var contentLength = -1L
-        var byteStream: InputStream? = null
-        var errorResponseString: String? = null
-        var hash = ""
-        if (isResponseOk(code)) {
-            success = true
-            contentLength = getContentLengthFromHeader(responseHeaders, contentLength)
-            byteStream = client.inputStream
-            hash = getContentHash(responseHeaders)
-        } else {
-            errorResponseString = copyStreamToString(client.errorStream, false)
-        }
-
-        val acceptsRanges = acceptRanges(code, responseHeaders)
-
-        onServerResponse(request, Downloader.Response(
-                code = code,
-                isSuccessful = success,
-                contentLength = contentLength,
-                byteStream = null,
-                request = request,
-                hash = hash,
-                responseHeaders = client.headerFields,
-                acceptsRanges = acceptsRanges,
-                errorResponse = errorResponseString))
-
-        val response = Downloader.Response(
-                code = code,
-                isSuccessful = success,
-                contentLength = contentLength,
-                byteStream = byteStream,
-                request = request,
-                hash = hash,
-                responseHeaders = responseHeaders,
-                acceptsRanges = acceptsRanges,
-                errorResponse = errorResponseString)
-
-        connections[response] = client
-        return response
     }
 
     private fun isRedirect(code: Int): Boolean {
@@ -148,9 +151,8 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
     }
 
     override fun disconnect(response: Downloader.Response) {
-        if (connections.contains(response)) {
-            val client = connections[response]
-            connections.remove(response)
+        val client = connections.remove(response)
+        if (client != null) {
             disconnectClient(client)
         }
     }
@@ -160,10 +162,12 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
     }
 
     override fun close() {
-        connections.entries.forEach {
-            disconnectClient(it.value)
+        synchronized(connections) {
+            connections.entries.forEach {
+                disconnectClient(it.value)
+            }
+            connections.clear()
         }
-        connections.clear()
     }
 
     private fun disconnectClient(client: HttpURLConnection?) {
@@ -223,5 +227,6 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         var usesDefaultCache = false
         var followsRedirect = true
     }
+
 
 }

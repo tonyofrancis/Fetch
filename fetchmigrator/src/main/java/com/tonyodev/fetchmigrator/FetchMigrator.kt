@@ -16,7 +16,6 @@ import com.tonyodev.fetch2core.getFileTempDir
 import com.tonyodev.fetchmigrator.fetch1.DatabaseHelper
 import com.tonyodev.fetchmigrator.fetch1.DownloadTransferPair
 import com.tonyodev.fetchmigrator.helpers.v1CursorToV2DownloadInfo
-
 import java.sql.SQLException
 
 /** Migrates Downloads from Fetch version 1 to Fetch version 2. Note that the ids
@@ -39,35 +38,42 @@ import java.sql.SQLException
  * v2.
  * */
 @WorkerThread
-@Throws(exceptionClasses = [SQLException::class, SQLiteConstraintException::class])
+@Throws(exceptionClasses = [SQLException::class, android.database.SQLException::class, SQLiteConstraintException::class])
 fun migrateFromV1toV2(context: Context, v2Namespace: String, fetchDatabaseManagerWrapper: FetchDatabaseManagerWrapper): List<DownloadTransferPair> {
     val fetchOneDatabaseHelper = DatabaseHelper(context)
-    fetchOneDatabaseHelper.clean()
-    fetchOneDatabaseHelper.verifyOK()
     val downloadInfoList = mutableListOf<DownloadTransferPair>()
-    val liveSettings = LiveSettings(v2Namespace)
-    val cursor = fetchOneDatabaseHelper.get()
-    if (cursor != null) {
-        cursor.moveToFirst()
-        while (!cursor.isAfterLast) {
-            val downloadTransferPair = v1CursorToV2DownloadInfo(cursor, fetchDatabaseManagerWrapper)
-            (downloadTransferPair.newDownload as DownloadInfo).namespace = v2Namespace
-            downloadInfoList.add(downloadTransferPair)
-            cursor.moveToNext()
+    try {
+        fetchOneDatabaseHelper.clean()
+        fetchOneDatabaseHelper.verifyOK()
+        val liveSettings = LiveSettings(v2Namespace)
+        val cursor = fetchOneDatabaseHelper.get()
+        if (cursor != null) {
+            cursor.use {
+                it.moveToFirst()
+                while (!it.isAfterLast) {
+                    val downloadTransferPair = v1CursorToV2DownloadInfo(it, fetchDatabaseManagerWrapper)
+                    (downloadTransferPair.newDownload as DownloadInfo).namespace = v2Namespace
+                    downloadInfoList.add(downloadTransferPair)
+                    it.moveToNext()
+                }
+            }
+            val fetchTwoDatabaseManager = FetchDatabaseManagerImpl(
+                    context = context,
+                    namespace = v2Namespace,
+                    logger = FetchLogger(),
+                    migrations = DownloadDatabase.getMigrations(),
+                    liveSettings = liveSettings,
+                    fileExistChecksEnabled = false,
+                    defaultStorageResolver = DefaultStorageResolver(context, getFileTempDir(context)))
+            try {
+                fetchTwoDatabaseManager.insert(downloadInfoList.map { it.newDownload as DownloadInfo })
+            } finally {
+                fetchTwoDatabaseManager.close()
+            }
         }
-        cursor.close()
-        val fetchTwoDatabaseManager = FetchDatabaseManagerImpl(
-                context = context,
-                namespace = v2Namespace,
-                logger = FetchLogger(),
-                migrations = DownloadDatabase.getMigrations(),
-                liveSettings = liveSettings,
-                fileExistChecksEnabled = false,
-                defaultStorageResolver = DefaultStorageResolver(context, getFileTempDir(context)))
-        fetchTwoDatabaseManager.insert(downloadInfoList.map { it.newDownload as DownloadInfo })
-        fetchTwoDatabaseManager.close()
+    } finally {
+        fetchOneDatabaseHelper.close()
     }
-    fetchOneDatabaseHelper.close()
     return downloadInfoList
 }
 

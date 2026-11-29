@@ -11,6 +11,7 @@ import com.tonyodev.fetch2.downloader.DownloadManager
 import com.tonyodev.fetch2.downloader.DownloadManagerCoordinator
 import com.tonyodev.fetch2.downloader.DownloadManagerImpl
 import com.tonyodev.fetch2.helper.DownloadInfoUpdater
+import com.tonyodev.fetch2.helper.PriorityBackoffResetCallback
 import com.tonyodev.fetch2.helper.PriorityListProcessor
 import com.tonyodev.fetch2.helper.PriorityListProcessorImpl
 import com.tonyodev.fetch2.provider.DownloadProvider
@@ -114,6 +115,7 @@ object FetchModulesBuilder {
                     stopDownloadsAndRequeue(holder)
                     holder.handlerWrapper.close()
                     holder.listenerCoordinator.clearAll()
+                    holder.listenerCoordinator.close()
                     holder.groupInfoProvider.clear()
                     holder.fetchDatabaseManagerWrapper.close()
                     holder.downloadManagerCoordinator.clearAll()

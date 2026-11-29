@@ -2,8 +2,8 @@ package com.tonyodev.fetch2core.server
 
 import android.os.Parcel
 import android.os.Parcelable
+import org.json.JSONObject
 import java.io.Serializable
-import java.lang.StringBuilder
 import java.net.HttpURLConnection
 import java.util.*
 
@@ -21,7 +21,7 @@ data class FileResponse(val status: Int = HttpURLConnection.HTTP_UNSUPPORTED_TYP
     val toJsonString: String
         get() {
             // SessionId used to be written unquoted, which strict parsers reject and an empty id broke.
-            return org.json.JSONObject()
+            return JSONObject()
                     .put("Status", status)
                     .put("Md5", md5)
                     .put("Connection", connection)

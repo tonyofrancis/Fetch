@@ -78,24 +78,24 @@ public class FileServerActivity extends AppCompatActivity {
 
     private void copyRawFileToFilesDir() {
         new Thread(() -> {
-            try {
-                final String testFilePath = Data.getSaveDir(this) + "/source/" + CONTENT_PATH;
-                final File file = Utils.createFile(testFilePath);
-                final InputStream inputStream = new BufferedInputStream(getResources().openRawResource(R.raw.test_file));
-                final OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(file));
+            final String testFilePath = Data.getSaveDir(this) + "/source/" + CONTENT_PATH;
+            final File file = Utils.createFile(testFilePath);
+            long readBytes = 0;
+            try (InputStream inputStream = new BufferedInputStream(getResources().openRawResource(R.raw.test_file));
+                 OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(file))) {
                 final byte[] buffer = new byte[1024];
                 int read;
-                long readBytes = 0;
                 while (((read = inputStream.read(buffer, 0, 1024)) != -1)) {
                     readBytes += read;
                     outputStream.write(buffer, 0, read);
                 }
-                inputStream.close();
                 outputStream.flush();
-                outputStream.close();
-                addFileResourceToServer(file, readBytes);
             } catch (IOException exception) {
                 Timber.e(exception);
+                return;
+            }
+            if (!isDestroyed() && !isFinishing() && !fetchFileServer.isShutDown() && !fetch.isClosed()) {
+                addFileResourceToServer(file, readBytes);
             }
         }).start();
     }
@@ -115,12 +115,24 @@ public class FileServerActivity extends AppCompatActivity {
         extras.putString("contentName", file.getName());
         extras.putString("contentSampleKey", "contentSampleText");
         fileResource.setExtras(extras);
-        fetchFileServer.addFileResource(fileResource);
-
-        downloadFileResourceUsingFetch();
-        fetch.getFetchFileServerCatalog(getCatalogRequest(),
-                result -> Timber.d("Catalog:%s", result.toString()),
-                error -> Timber.d("Catalog Fetch error:%s", error.toString()));
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing() || fetchFileServer.isShutDown() || fetch.isClosed()) {
+                return;
+            }
+            try {
+                fetchFileServer.addFileResource(fileResource);
+                fetchFileServer.containsFileResource(fileResource.getId(), contains -> {
+                    if (!isDestroyed() && !isFinishing() && !fetch.isClosed() && !fetchFileServer.isShutDown() && contains) {
+                        downloadFileResourceUsingFetch();
+                        fetch.getFetchFileServerCatalog(getCatalogRequest(),
+                                result -> Timber.d("Catalog:%s", result.toString()),
+                                error -> Timber.d("Catalog Fetch error:%s", error.toString()));
+                    }
+                });
+            } catch (Exception e) {
+                Timber.e(e);
+            }
+        });
     }
 
     private void downloadFileResourceUsingFetch() {

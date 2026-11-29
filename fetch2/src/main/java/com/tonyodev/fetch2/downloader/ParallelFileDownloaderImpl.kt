@@ -15,6 +15,7 @@ import java.io.*
 import java.net.HttpURLConnection
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 
 class ParallelFileDownloaderImpl(private val initialDownload: Download,
@@ -67,6 +68,9 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
     @Volatile
     private var totalUnknown = false
 
+    @Volatile
+    private var responseSuccessful = false
+
     private var averageDownloadedBytesPerSecond = 0.0
 
     private val movingAverageCalculator = AverageCalculator(5)
@@ -93,6 +97,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
 
     override fun run() {
         var openingResponse: Downloader.Response? = null
+        var openingResponseClosed = false
         try {
             downloaded = initialDownload.downloaded
             total = initialDownload.total
@@ -122,6 +127,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                 setIsTotalUnknown(openingResponse)
             }
             if (!interrupted && !terminated && openingResponse?.isSuccessful == true) {
+                responseSuccessful = true
                 total = openingResponse.contentLength
                 if (initialDownload.total > 0 && total > 0 && initialDownload.total != total) {
                     // The remote file changed size since the saved progress was made. Resuming would stitch
@@ -137,6 +143,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     totalDownloadBlocks = fileSlices.size
                     try {
                         downloader.disconnect(openingResponse)
+                        openingResponseClosed = true
                     } catch (e: Exception) {
                         logger.e("FileDownloader", e)
                     }
@@ -171,6 +178,29 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                         waitAndPerformProgressReporting()
                         downloadInfo.downloaded = downloaded
                         downloadInfo.total = total
+                    }
+                } else if (total == 0L) {
+                    downloaded = 0L
+                    downloadInfo.downloaded = 0L
+                    downloadInfo.total = 0L
+                    fileSlices = emptyList()
+                    totalDownloadBlocks = 0
+                    try {
+                        downloader.disconnect(openingResponse)
+                        openingResponseClosed = true
+                    } catch (e: Exception) {
+                        logger.e("FileDownloader", e)
+                    }
+                    if (!storageResolver.fileExists(openingRequest.file)) {
+                        storageResolver.createFile(openingRequest.file, initialDownload.enqueueAction == EnqueueAction.INCREMENT_FILE_NAME)
+                    }
+                    if (!interrupted && !terminated) {
+                        downloadInfo.etaInMilliSeconds = -1
+                        downloadInfo.downloadedBytesPerSecond = -1
+                        delegate?.onStarted(
+                                download = downloadInfo,
+                                downloadBlocks = emptyList(),
+                                totalBlocks = 0)
                     }
                 } else {
                     throw FetchException(EMPTY_RESPONSE_BODY)
@@ -285,24 +315,27 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                 }
             }
         } finally {
+            terminated = true
             try {
-                executorService?.shutdown()
+                executorService?.shutdownNow()
+                executorService?.awaitTermination(5, TimeUnit.SECONDS)
             } catch (e: Exception) {
                 logger.e("FileDownloader", e)
             }
             try {
-                outputResourceWrapper?.close()
+                synchronized(lock) {
+                    outputResourceWrapper?.close()
+                }
             } catch (e: Exception) {
                 logger.e("FileDownloader", e)
             }
-            if (openingResponse != null) {
+            if (openingResponse != null && !openingResponseClosed) {
                 try {
                     downloader.disconnect(openingResponse)
                 } catch (e: Exception) {
                     logger.e("FileDownloader", e)
                 }
             }
-            terminated = true
         }
     }
 
@@ -320,12 +353,12 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             var counterBytes = 0L
             val fileSlices = mutableListOf<FileSlice>()
             for (position in 1..fileSliceInfo.slicingCount) {
-                if (!interrupted && !terminated) {
+                if (!interrupted && !terminated && counterBytes < total) {
                     val startBytes = counterBytes
                     val endBytes = if (fileSliceInfo.slicingCount == position) {
                         total
                     } else {
-                        counterBytes + fileSliceInfo.bytesPerFileSlice
+                        minOf(counterBytes + fileSliceInfo.bytesPerFileSlice, total)
                     }
                     counterBytes = endBytes
                     val fileSlice = FileSlice(
@@ -343,17 +376,14 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             }
             fileSlices
         } else {
-            if (previousSliceSize != 1) {
-                deleteAllInFolderForId(downloadInfo.id, fileTempDir)
-            }
+            deleteAllInFolderForId(downloadInfo.id, fileTempDir)
             saveCurrentSliceCount(downloadInfo.id, 1, fileTempDir)
             val fileSlice = FileSlice(
                     id = downloadInfo.id,
                     position = 1,
                     startBytes = 0,
                     endBytes = total,
-                    downloaded = getSavedDownloadedInfo(downloadInfo.id, 1, fileTempDir))
-            downloaded += fileSlice.downloaded
+                    downloaded = 0L)
             listOf(fileSlice)
         }
     }
@@ -450,7 +480,8 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     downloadBlock.downloadedBytes = fileSlice.downloaded
                     downloadBlock.startByte = fileSlice.startBytes
                     downloadBlock.endByte = fileSlice.endBytes
-                    val downloadRequest = getRequestForDownload(download = downloadInfo, rangeStart = fileSlice.startBytes + fileSlice.downloaded, rangeEnd = fileSlice.endBytes, segment = fileSlice.position + 1)
+                    val rangeEnd = if (fileSlice.endBytes > 0L) fileSlice.endBytes - 1L else -1L
+                    val downloadRequest = getRequestForDownload(download = downloadInfo, rangeStart = fileSlice.startBytes + fileSlice.downloaded, rangeEnd = rangeEnd, segment = fileSlice.position + 1)
                     var downloadResponse: Downloader.Response? = null
                     var saveRandomAccessFile: RandomAccessFile? = null
                     try {
@@ -472,6 +503,20 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                             }
                         }
                         if (!terminated && !interrupted && downloadResponse?.isSuccessful == true) {
+                            val requestedOffset = fileSlice.startBytes + fileSlice.downloaded
+                            if (requestedOffset > 0L && downloadResponse.code != HttpURLConnection.HTTP_PARTIAL) {
+                                if (fileSlices.size == 1 && fileSlice.startBytes == 0L) {
+                                    synchronized(lock) {
+                                        downloaded = maxOf(0L, downloaded - fileSlice.downloaded)
+                                        fileSlice.downloaded = 0L
+                                        saveRandomAccessFile.seek(0)
+                                        saveRandomAccessFile.setLength(0)
+                                        saveRandomAccessFile.writeLong(0L)
+                                    }
+                                } else {
+                                    throw FetchException(RESPONSE_NOT_SUCCESSFUL)
+                                }
+                            }
                             var reportingStopTime: Long
                             val bufferSize = downloader.getRequestBufferSize(downloadRequest)
                             val buffer = ByteArray(bufferSize)
@@ -559,7 +604,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
     }
 
     private fun isDownloadComplete(): Boolean {
-        return ((downloaded > 0 && total > 0) || totalUnknown) && (downloaded >= total)
+        return ((downloaded > 0 && total > 0) || (responseSuccessful && total == 0L && downloaded == 0L) || totalUnknown) && (downloaded >= total)
     }
 
     private fun setIsTotalUnknown(response: Downloader.Response) {
@@ -571,7 +616,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
     private val interruptMonitor = object : InterruptMonitor {
         override val isInterrupted: Boolean
             get() {
-                return interrupted
+                return interrupted || terminated
             }
     }
 

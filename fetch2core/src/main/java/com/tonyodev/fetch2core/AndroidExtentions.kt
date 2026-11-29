@@ -35,10 +35,16 @@ fun Context.isNetworkAvailable(): Boolean {
         // queued forever. It also arrives after onAvailable fires.
         // A detected captive portal is different: until the user signs in, every request gets the portal's
         // login page, which would be saved as the downloaded file.
-        return networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        return (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                || networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
                 && !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
     } else {
         val activeNetworkInfo = connectivityManager.activeNetworkInfo
-        return activeNetworkInfo != null && activeNetworkInfo.isConnected
+        var connected = activeNetworkInfo != null && activeNetworkInfo.isConnected
+        if (!connected) {
+            connected = connectivityManager.allNetworkInfo.any { it.isConnected }
+        }
+        return connected
     }
 }

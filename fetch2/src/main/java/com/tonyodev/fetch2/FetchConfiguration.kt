@@ -368,14 +368,19 @@ class FetchConfiguration private constructor(val appContext: Context,
          * @return new FetchConfiguration instance.
          * */
         fun build(): FetchConfiguration {
-            val prefsLogger = logger
-            if (prefsLogger is FetchLogger) {
-                prefsLogger.enabled = loggingEnabled
-                if (prefsLogger.tag == DEFAULT_TAG) {
-                    prefsLogger.tag = namespace
-                }
+            val prefsLogger = if (logger === defaultLogger) {
+                FetchLogger(loggingEnabled, namespace)
             } else {
-                logger.enabled = loggingEnabled
+                val customLogger = logger
+                if (customLogger is FetchLogger) {
+                    customLogger.enabled = loggingEnabled
+                    if (customLogger.tag == DEFAULT_TAG) {
+                        customLogger.tag = namespace
+                    }
+                } else {
+                    customLogger.enabled = loggingEnabled
+                }
+                customLogger
             }
             return FetchConfiguration(
                     appContext = appContext,

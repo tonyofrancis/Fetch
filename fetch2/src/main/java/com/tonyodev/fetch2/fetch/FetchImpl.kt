@@ -47,12 +47,11 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
             val hasActiveDownloads = fetchHandler.hasActiveDownloads(false)
             uiHandler.post {
                 if (!isClosed) {
-                    val iterator = activeDownloadsSet.iterator()
-                    var activeDownloadInfo: ActiveDownloadInfo
-                    var hasActive: Boolean
-                    while (iterator.hasNext()) {
-                        activeDownloadInfo = iterator.next()
-                        hasActive = if (activeDownloadInfo.includeAddedDownloads) hasActiveDownloadsAdded else hasActiveDownloads
+                    val snapshot = synchronized(activeDownloadsSet) {
+                        activeDownloadsSet.toList()
+                    }
+                    for (activeDownloadInfo in snapshot) {
+                        val hasActive = if (activeDownloadInfo.includeAddedDownloads) hasActiveDownloadsAdded else hasActiveDownloads
                         activeDownloadInfo.fetchObserver.onChanged(hasActive, Reason.REPORTING)
                     }
                 }
@@ -139,26 +138,28 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
                     }
                     val downloadPairs = fetchHandler.enqueue(requests)
                     downloadPairs.forEach { downloadPair ->
-                        val download = downloadPair.first
-                        when (download.status) {
-                            Status.ADDED -> {
-                                listenerCoordinator.mainListener.onAdded(download)
-                                logger.d("Added $download")
-                            }
-                            Status.QUEUED -> {
-                                val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
-                                downloadCopy.status = Status.ADDED
-                                listenerCoordinator.mainListener.onAdded(downloadCopy)
-                                logger.d("Added $download")
-                                listenerCoordinator.mainListener.onQueued(download, false)
-                                logger.d("Queued $download for download")
-                            }
-                            Status.COMPLETED -> {
-                                listenerCoordinator.mainListener.onCompleted(download)
-                                logger.d("Completed download $download")
-                            }
-                            else -> {
+                        if (downloadPair.second == Error.NONE) {
+                            val download = downloadPair.first
+                            when (download.status) {
+                                Status.ADDED -> {
+                                    listenerCoordinator.mainListener.onAdded(download)
+                                    logger.d("Added $download")
+                                }
+                                Status.QUEUED -> {
+                                    val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
+                                    downloadCopy.status = Status.ADDED
+                                    listenerCoordinator.mainListener.onAdded(downloadCopy)
+                                    logger.d("Added $download")
+                                    listenerCoordinator.mainListener.onQueued(download, false)
+                                    logger.d("Queued $download for download")
+                                }
+                                Status.COMPLETED -> {
+                                    listenerCoordinator.mainListener.onCompleted(download)
+                                    logger.d("Completed download $download")
+                                }
+                                else -> {
 
+                                }
                             }
                         }
                     }
@@ -1273,6 +1274,9 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
             }
             closed = true
             logger.d("$namespace closing/shutting down")
+            synchronized(activeDownloadsSet) {
+                activeDownloadsSet.clear()
+            }
             handlerWrapper.removeCallbacks(activeDownloadsRunnable)
             handlerWrapper.post {
                 try {
@@ -1303,7 +1307,9 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
-                activeDownloadsSet.add(ActiveDownloadInfo(fetchObserver, includeAddedDownloads))
+                synchronized(activeDownloadsSet) {
+                    activeDownloadsSet.add(ActiveDownloadInfo(fetchObserver, includeAddedDownloads))
+                }
             }
             return this
         }

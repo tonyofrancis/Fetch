@@ -19,8 +19,10 @@ fun getOutputResourceWrapper(parcelFileDescriptor: ParcelFileDescriptor): Output
     return getOutputResourceWrapper(FileOutputStream(parcelFileDescriptor.fileDescriptor), parcelFileDescriptor)
 }
 
-fun getOutputResourceWrapper(fileDescriptor: FileDescriptor): OutputResourceWrapper {
-    return getOutputResourceWrapper(FileOutputStream(fileDescriptor))
+@JvmOverloads
+fun getOutputResourceWrapper(fileDescriptor: FileDescriptor,
+                             parcelFileDescriptor: ParcelFileDescriptor? = null): OutputResourceWrapper {
+    return getOutputResourceWrapper(FileOutputStream(fileDescriptor), parcelFileDescriptor)
 }
 
 fun getOutputResourceWrapper(fileOutputStream: FileOutputStream): OutputResourceWrapper {
@@ -87,8 +89,9 @@ fun getOutputResourceWrapper(fileUri: Uri, contentResolver: ContentResolver): Ou
             }
         }
         "file" -> {
-            val file = File(fileUri.path.toString())
-            if (file.exists() && file.canWrite()) {
+            val path = fileUri.path
+            val file = if (path != null) File(path) else null
+            if (file != null && file.exists() && file.canWrite()) {
                 getOutputResourceWrapper(file)
             } else {
                 val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "rw")
@@ -155,7 +158,8 @@ fun deleteFile(filePath: String, context: Context): Boolean {
         val uri = Uri.parse(filePath)
         when (uri.scheme) {
             "file" -> {
-                val file = File(uri.path.toString())
+                val path = uri.path ?: return false
+                val file = File(path)
                 if (file.canWrite() && file.exists()) deleteFile(file) else false
             }
             "content" -> {
@@ -178,12 +182,10 @@ fun renameFile(oldFile: String, newFile: String, context: Context): Boolean {
         val uri = Uri.parse(oldFile)
         when (uri.scheme) {
             "file" -> {
-                val file = File(uri.path.toString())
-                if (file.canWrite() && file.exists()) renameFile(file, File(newFile)) else {
-                    val contentValue = ContentValues()
-                    contentValue.put("uri", newFile)
-                    context.contentResolver.update(uri, contentValue, null, null) > 0
-                }
+                val path = uri.path ?: return false
+                val file = File(path)
+                val targetPath = if (isUriPath(newFile)) Uri.parse(newFile).path ?: newFile else newFile
+                if (file.canWrite() && file.exists()) renameFile(file, File(targetPath)) else false
             }
             "content" -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
@@ -284,11 +286,19 @@ fun allocateParcelFileDescriptor(parcelFileDescriptor: ParcelFileDescriptor, con
     if (contentLength > 0) {
         try {
             val fileOutputStream = FileOutputStream(parcelFileDescriptor.fileDescriptor)
-            if (fileOutputStream.channel.size() == contentLength) {
-                return
+            try {
+                if (fileOutputStream.channel.size() >= contentLength) {
+                    return
+                }
+                fileOutputStream.channel.position(contentLength - 1L)
+                fileOutputStream.write(1)
+                fileOutputStream.flush()
+            } finally {
+                try {
+                    fileOutputStream.close()
+                } catch (_: Exception) {
+                }
             }
-            fileOutputStream.channel.position(contentLength - 1.toLong())
-            fileOutputStream.write(1)
         } catch (e: Exception) {
             throw IOException(FILE_ALLOCATION_ERROR, e)
         }
@@ -299,14 +309,14 @@ fun allocateFile(file: File, contentLength: Long) {
     if (!file.exists()) {
         createFile(file)
     }
-    if (file.length() == contentLength) {
+    if (file.length() >= contentLength) {
         return
     }
     if (contentLength > 0) {
         try {
-            val randomAccessFile = RandomAccessFile(file, "rw")
-            randomAccessFile.setLength(contentLength)
-            randomAccessFile.close()
+            RandomAccessFile(file, "rw").use { randomAccessFile ->
+                randomAccessFile.setLength(contentLength)
+            }
         } catch (e: Exception) {
             throw IOException(FILE_ALLOCATION_ERROR, e)
         }

@@ -3,8 +3,8 @@ package com.tonyodev.fetch2core.server
 import android.os.Parcel
 import android.os.Parcelable
 import com.tonyodev.fetch2core.Extras
+import org.json.JSONObject
 import java.io.Serializable
-import java.lang.StringBuilder
 
 /**
  * Request object sent to the Fetch File Server as JSON.
@@ -24,14 +24,14 @@ data class FileRequest(val type: Int = TYPE_INVALID,
         get() {
             // Built with JSONObject so values are escaped. String concatenation broke on ids, tokens or
             // names containing quotes or backslashes.
-            return org.json.JSONObject()
+            return JSONObject()
                     .put(FIELD_TYPE, type)
                     .put(FIELD_FILE_RESOURCE_ID, fileResourceId)
                     .put(FIELD_RANGE_START, rangeStart)
                     .put(FIELD_RANGE_END, rangeEnd)
                     .put(FIELD_AUTHORIZATION, authorization)
                     .put(FIELD_CLIENT, client)
-                    .put(FIELD_EXTRAS, org.json.JSONObject(extras.toJSONString()))
+                    .put(FIELD_EXTRAS, JSONObject(extras.toJSONString()))
                     .put(FIELD_PAGE, page)
                     .put(FIELD_SIZE, size)
                     .put(FIELD_PERSIST_CONNECTION, persistConnection)

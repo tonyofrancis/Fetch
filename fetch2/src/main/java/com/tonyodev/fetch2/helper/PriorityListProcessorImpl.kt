@@ -1,6 +1,5 @@
 package com.tonyodev.fetch2.helper
 
-import android.annotation.SuppressLint
 import com.tonyodev.fetch2.*
 import com.tonyodev.fetch2.downloader.DownloadManager
 import com.tonyodev.fetch2core.HandlerWrapper
@@ -13,7 +12,6 @@ import com.tonyodev.fetch2core.Logger
 import com.tonyodev.fetch2core.isFetchFileServerUrl
 import java.util.concurrent.TimeUnit
 
-@SuppressLint("UnspecifiedRegisterReceiverFlag")
 class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
                                 private val downloadProvider: DownloadProvider,
                                 private val downloadManager: DownloadManager,
@@ -70,30 +68,31 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
                 if (!shouldBackOff) {
                     shouldBackOff = true
                     for (index in 0..priorityList.lastIndex) {
-                        if (downloadManager.canAccommodateNewDownload() && canContinueToProcess()) {
-                            val download = priorityList[index]
-                            val isFetchServerRequest = isFetchFileServerUrl(download.url)
-                            if ((isFetchServerRequest || networkAvailable) && canContinueToProcess()) {
-                                val networkType = when {
-                                    globalNetworkType != NetworkType.GLOBAL_OFF -> globalNetworkType
-                                    download.networkType == NetworkType.GLOBAL_OFF -> NetworkType.ALL
-                                    else -> download.networkType
-                                }
-                                val properNetworkConditions = networkInfoProvider.isOnAllowedNetwork(networkType)
-                                if (!properNetworkConditions) {
-                                    listenerCoordinator.mainListener.onWaitingNetwork(download)
-                                }
-                                if ((isFetchServerRequest || properNetworkConditions)) {
-                                    shouldBackOff = false
-                                    if (!downloadManager.contains(download.id) && canContinueToProcess()) {
-                                        downloadManager.start(download)
-                                    }
-                                }
-                            } else if (!canContinueToProcess()) {
-                                break
-                            }
-                        } else {
+                        if (!downloadManager.canAccommodateNewDownload() || !canContinueToProcess()) {
                             break
+                        }
+                        val download = priorityList[index]
+                        val isFetchServerRequest = isFetchFileServerUrl(download.url)
+                        if (isFetchServerRequest) {
+                            shouldBackOff = false
+                            if (!downloadManager.contains(download.id) && canContinueToProcess()) {
+                                downloadManager.start(download)
+                            }
+                        } else if (networkAvailable && canContinueToProcess()) {
+                            val networkType = when {
+                                globalNetworkType != NetworkType.GLOBAL_OFF -> globalNetworkType
+                                download.networkType == NetworkType.GLOBAL_OFF -> NetworkType.ALL
+                                else -> download.networkType
+                            }
+                            val properNetworkConditions = networkInfoProvider.isOnAllowedNetwork(networkType)
+                            if (!properNetworkConditions) {
+                                listenerCoordinator.mainListener.onWaitingNetwork(download)
+                            } else {
+                                shouldBackOff = false
+                                if (!downloadManager.contains(download.id) && canContinueToProcess()) {
+                                    downloadManager.start(download)
+                                }
+                            }
                         }
                     }
                 }
@@ -109,10 +108,9 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
 
     override fun start() {
         synchronized(lock) {
-            resetBackOffTime()
             stopped = false
             paused = false
-            registerPriorityIterator()
+            resetBackOffTime()
             logger.d("PriorityIterator started")
         }
     }
@@ -139,10 +137,9 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
 
     override fun resume() {
         synchronized(lock) {
-            resetBackOffTime()
             paused = false
             stopped = false
-            registerPriorityIterator()
+            resetBackOffTime()
             logger.d("PriorityIterator resumed")
         }
     }
@@ -174,9 +171,7 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
     }
 
     private fun unregisterPriorityIterator() {
-        if (downloadConcurrentLimit > 0) {
-            handlerWrapper.removeCallbacks(priorityIteratorRunnable)
-        }
+        handlerWrapper.removeCallbacks(priorityIteratorRunnable)
     }
 
     private fun canContinueToProcess(): Boolean {
@@ -187,7 +182,9 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
         synchronized(lock) {
             backOffTime = DEFAULT_PRIORITY_QUEUE_INTERVAL_IN_MILLISECONDS
             unregisterPriorityIterator()
-            registerPriorityIterator()
+            if (canContinueToProcess()) {
+                registerPriorityIterator()
+            }
             logger.d("PriorityIterator backoffTime reset to $backOffTime milliseconds")
         }
     }
