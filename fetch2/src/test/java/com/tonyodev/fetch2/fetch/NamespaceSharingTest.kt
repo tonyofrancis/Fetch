@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tonyodev.fetch2.AbstractFetchListener
+import com.tonyodev.fetch2.CompletedDownload
+import com.tonyodev.fetch2.FetchListener
 import com.tonyodev.fetch2.ContentDispatcher
 import com.tonyodev.fetch2.DefaultFetchNotificationManager
 import com.tonyodev.fetch2.Download
@@ -140,6 +142,77 @@ class NamespaceSharingTest {
         h.awaitMain(timeoutMillis = 20_000, message = "download to complete") { h.statuses().firstOrNull() == Status.COMPLETED }
         assertTrue(removed.get())
         assertEquals(0, callsAfterRemoval.get())
+    }
+
+    private fun FetchTestHarness.addCompleted(name: String) {
+        val file = File(dir, name).apply { writeBytes(ByteArray(16)) }
+        val added = AtomicBoolean(false)
+        fetch.addCompletedDownload(CompletedDownload().apply {
+            url = "https://example.com/$name"
+            this.file = file.absolutePath
+            fileByteSize = 16
+        }, false, { added.set(true) }, { throw AssertionError("add: $it") })
+        awaitMain(message = "completed download added") { added.get() }
+    }
+
+    private fun pumpMain(millis: Long) {
+        val deadline = System.currentTimeMillis() + millis
+        while (System.currentTimeMillis() < deadline) {
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+            Thread.sleep(10)
+        }
+    }
+
+    /**
+     * Regression: addListener(listener, notify = true) replays existing downloads through callbacks posted to the
+     * main thread. Those replays skipped the registration check, so they still arrived after removeListener returned.
+     */
+    @Test
+    fun notifyReplayStopsOnceTheListenerIsRemoved() {
+        val h = start(ByteArray(1), throttle = 0)
+        h.addCompleted("done.bin")
+        val calls = AtomicInteger(0)
+        val listener = object : AbstractFetchListener() {
+            override fun onCompleted(download: Download) {
+                calls.incrementAndGet()
+            }
+        }
+        h.fetch.addListener(listener, true)
+        // Let the namespace thread register the listener and post the replay, without running the main looper.
+        Thread.sleep(500)
+
+        h.fetch.removeListener(listener)
+        pumpMain(500)
+
+        assertEquals(0, calls.get())
+    }
+
+    /** Regression: a removeListener that arrived before the queued addListener ran was undone by that add. */
+    @Test
+    fun removeBeforeTheQueuedAddRunsKeepsTheListenerRemoved() {
+        val h = start(randomBytes(4096), throttle = 0)
+        val calls = AtomicInteger(0)
+        val listener = object : AbstractFetchListener() {
+            override fun onCompleted(download: Download) {
+                calls.incrementAndGet()
+            }
+        }
+        val observer = object : AbstractFetchListener() {}
+        h.fetch.addListener(observer)
+        h.fetch.addListener(listener)
+        h.fetch.removeListener(listener)
+
+        h.enqueue(h.fetch, "after-remove.bin")
+        h.awaitMain(message = "download to complete") { h.statuses().firstOrNull() == Status.COMPLETED }
+        pumpMain(300)
+
+        assertEquals(0, calls.get())
+        val registered = AtomicReference<Set<FetchListener>>()
+        h.awaitMain(message = "listener set") {
+            registered.set(h.fetch.getListenerSet())
+            true
+        }
+        assertTrue("removed listener must not be registered", registered.get().none { it === listener })
     }
 
     /** Regression: closing one instance removed the notification manager every instance shared. */

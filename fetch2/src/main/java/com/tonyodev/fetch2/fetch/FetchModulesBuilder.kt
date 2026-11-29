@@ -59,7 +59,7 @@ object FetchModulesBuilder {
         // One provider per namespace: each one registers a ConnectivityManager callback, and only the
         // holder's is unregistered at teardown. Creating one per instance leaked callbacks until
         // registerNetworkCallback threw TooManyRequestsException.
-        val networkInfoProvider = NetworkInfoProvider(fetchConfiguration.appContext, fetchConfiguration.internetCheckUrl)
+        val networkInfoProvider = NetworkInfoProvider(fetchConfiguration.appContext, fetchConfiguration.internetCheckUrl, fetchConfiguration.logger)
         // The download manager and queue are per namespace too. Per instance, N instances on a namespace
         // ran up to N x the concurrent limit from the shared database, and closing one instance interrupted
         // downloads that belonged to the others and left them stuck in DOWNLOADING.
@@ -167,6 +167,12 @@ object FetchModulesBuilder {
         val uiHandler: Handler = holder.uiHandler
         val listenerCoordinator: ListenerCoordinator = holder.listenerCoordinator
         val networkInfoProvider: NetworkInfoProvider = holder.networkInfoProvider
+        /**
+         * This instance's id in the shared ListenerCoordinator, or null with a custom FetchHandler. FetchImpl uses
+         * it to unregister a listener at once from any thread without touching the FetchHandler.
+         */
+        val listenerId: Int?
+        private val handlerListenerId = java.util.UUID.randomUUID().hashCode()
         val fetchHandler: FetchHandler = fetchConfiguration.fetchHandler ?: FetchHandlerImpl(
                 namespace = fetchConfiguration.namespace,
                 fetchDatabaseManagerWrapper = holder.fetchDatabaseManagerWrapper,
@@ -182,7 +188,12 @@ object FetchModulesBuilder {
                 fetchNotificationManager = fetchConfiguration.fetchNotificationManager,
                 groupInfoProvider = holder.groupInfoProvider,
                 prioritySort = fetchConfiguration.prioritySort,
-                createFileOnEnqueue = fetchConfiguration.createFileOnEnqueue)
+                createFileOnEnqueue = fetchConfiguration.createFileOnEnqueue,
+                listenerId = handlerListenerId)
+
+        init {
+            listenerId = if (fetchConfiguration.fetchHandler == null) handlerListenerId else null
+        }
 
     }
 

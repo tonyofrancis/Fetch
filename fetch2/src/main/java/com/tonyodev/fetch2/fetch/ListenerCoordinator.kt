@@ -60,6 +60,13 @@ class ListenerCoordinator(val namespace: String,
         }
     }
 
+    /** True while [fetchListener] is registered for the instance with listener id [id]. */
+    fun isRegistered(id: Int, fetchListener: FetchListener): Boolean {
+        return synchronized(lock) {
+            fetchListenerMap[id]?.any { it.get() === fetchListener } == true
+        }
+    }
+
     fun removeListener(id: Int, fetchListener: FetchListener) {
         synchronized(lock) {
             val iterator = fetchListenerMap[id]?.iterator()

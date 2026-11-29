@@ -114,6 +114,9 @@ Fixes for reported GitHub issues and a second review
     doesn't state the size, and keep the full request for FetchFileServer.
 70. Creating another Fetch instance on a namespace no longer un-freezes a queue that freeze() stopped.
 71. Content-MD5 decoding no longer uses java.util.Base64, which crashed on Android 6.0-7.1.
+72. Listeners added with notify = true no longer receive the replay of existing downloads after removeListener
+    returns, and a removeListener that arrives before a queued addListener cancels it.
+73. NetworkInfoProvider logs a failure to register for network changes instead of failing silently.
 
 Androidx version 3.4.1
 1. Fix for slow download start on Android 14+. Removed dependency on broadcast receiver

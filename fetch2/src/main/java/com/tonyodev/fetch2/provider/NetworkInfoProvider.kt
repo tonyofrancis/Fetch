@@ -10,6 +10,8 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import com.tonyodev.fetch2.NetworkType
+import com.tonyodev.fetch2core.FetchLogger
+import com.tonyodev.fetch2core.Logger
 import com.tonyodev.fetch2core.isNetworkAvailable
 import com.tonyodev.fetch2core.isOnMeteredConnection
 import com.tonyodev.fetch2core.isOnWiFi
@@ -17,8 +19,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 
-class NetworkInfoProvider(private val context: Context,
-                          private val internetCheckUrl: String?) {
+class NetworkInfoProvider @JvmOverloads constructor(private val context: Context,
+                          private val internetCheckUrl: String?,
+                          private val logger: Logger = FetchLogger()) {
 
     private val lock = Any()
     private val networkChangeListenerSet = hashSetOf<NetworkChangeListener>()
@@ -59,7 +62,9 @@ class NetworkInfoProvider(private val context: Context,
             try {
                 connectivityManager.registerNetworkCallback(networkRequest, networkCallback)
                 this.networkCallback = networkCallback
-            } catch (_: RuntimeException) {
+            } catch (e: RuntimeException) {
+                logger.e("NetworkInfoProvider could not register a network callback. Network changes will be " +
+                        "picked up by polling instead.", e)
                 this.networkCallback = null
             }
         } else {
@@ -112,7 +117,8 @@ class NetworkInfoProvider(private val context: Context,
                 if (networkCallback is ConnectivityManager.NetworkCallback) {
                     try {
                         connectivityManager.unregisterNetworkCallback(networkCallback)
-                    } catch (_: RuntimeException) {
+                    } catch (e: RuntimeException) {
+                        logger.e("NetworkInfoProvider could not unregister its network callback", e)
                     }
                     this.networkCallback = null
                 }

@@ -21,7 +21,7 @@ import java.util.*
 /**
  * This handlerWrapper class handles all tasks and operations of Fetch.
  * */
-class FetchHandlerImpl(private val namespace: String,
+class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                        private val fetchDatabaseManagerWrapper: FetchDatabaseManagerWrapper,
                        private val downloadManager: DownloadManager,
                        private val priorityListProcessor: PriorityListProcessor<Download>,
@@ -35,9 +35,10 @@ class FetchHandlerImpl(private val namespace: String,
                        private val fetchNotificationManager: FetchNotificationManager?,
                        private val groupInfoProvider: GroupInfoProvider,
                        private val prioritySort: PrioritySort,
-                       private val createFileOnEnqueue: Boolean) : FetchHandler {
+                       private val createFileOnEnqueue: Boolean,
+                       /** Identifies this instance's listeners in the shared ListenerCoordinator. */
+                       private val listenerId: Int = UUID.randomUUID().hashCode()) : FetchHandler {
 
-    private val listenerId = UUID.randomUUID().hashCode()
     private val listenerSet = mutableSetOf<FetchListener>()
 
     @Volatile
@@ -735,6 +736,11 @@ class FetchHandlerImpl(private val namespace: String,
             val downloads = fetchDatabaseManagerWrapper.get()
             downloads.forEach {
                 uiHandler.post {
+                    // The listener may have been removed before this runs. Callers usually tear down UI right
+                    // after removeListener, so skip the replay like every other posted callback does.
+                    if (!listenerCoordinator.isRegistered(listenerId, listener)) {
+                        return@post
+                    }
                     when (it.status) {
                         Status.COMPLETED -> {
                             listener.onCompleted(it)

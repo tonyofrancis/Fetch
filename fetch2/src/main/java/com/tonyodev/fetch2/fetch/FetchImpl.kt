@@ -14,14 +14,20 @@ import com.tonyodev.fetch2.util.DEFAULT_ENABLE_LISTENER_NOTIFY_ON_ATTACHED
 import com.tonyodev.fetch2.util.toDownloadInfo
 import com.tonyodev.fetch2core.*
 
-open class FetchImpl(override val namespace: String,
+open class FetchImpl @JvmOverloads constructor(override val namespace: String,
                      final override val fetchConfiguration: FetchConfiguration,
                      private val handlerWrapper: HandlerWrapper,
                      private val uiHandler: Handler,
                      private val fetchHandler: FetchHandler,
                      private val logger: Logger,
                      private val listenerCoordinator: ListenerCoordinator,
-                     private val fetchDatabaseManagerWrapper: FetchDatabaseManagerWrapper) : Fetch {
+                     private val fetchDatabaseManagerWrapper: FetchDatabaseManagerWrapper,
+                     /** This instance's id in [listenerCoordinator]; null when it isn't known (custom FetchHandler). */
+                     private val listenerId: Int? = null) : Fetch {
+
+    // addListener calls still waiting on the namespace thread. A removeListener that arrives first cancels the
+    // add, so a queued add can't register the listener again after removeListener returned. Guarded by lock.
+    private val pendingListenerAdds = java.util.IdentityHashMap<FetchListener, Any>()
 
     private val lock = Object()
     @Volatile
@@ -1040,8 +1046,20 @@ open class FetchImpl(override val namespace: String,
     override fun addListener(listener: FetchListener, notify: Boolean, autoStart: Boolean): Fetch {
         synchronized(lock) {
             throwExceptionIfClosed()
+            val token = Any()
+            pendingListenerAdds[listener] = token
             handlerWrapper.post {
-                fetchHandler.addListener(listener, notify, autoStart)
+                val stillWanted = synchronized(lock) {
+                    if (pendingListenerAdds[listener] === token) {
+                        pendingListenerAdds.remove(listener)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (stillWanted) {
+                    fetchHandler.addListener(listener, notify, autoStart)
+                }
             }
             return this
         }
@@ -1054,9 +1072,13 @@ open class FetchImpl(override val namespace: String,
             if (isClosed) {
                 return this
             }
-            // Remove right away so no further callbacks reach the listener once this returns (callers usually
-            // tear down UI next). The posted call also runs after any addListener still queued before it.
-            fetchHandler.removeListener(listener)
+            // Stop callbacks right away, since callers usually tear down UI next: cancel an add that hasn't run
+            // yet and unregister from the ListenerCoordinator, which is safe from any thread. The FetchHandler
+            // itself is only touched on the namespace thread, in the posted call.
+            pendingListenerAdds.remove(listener)
+            if (listenerId != null) {
+                listenerCoordinator.removeListener(listenerId, listener)
+            }
             handlerWrapper.post {
                 fetchHandler.removeListener(listener)
             }
@@ -1316,7 +1338,8 @@ open class FetchImpl(override val namespace: String,
                     fetchHandler = modules.fetchHandler,
                     logger = modules.fetchConfiguration.logger,
                     listenerCoordinator = modules.listenerCoordinator,
-                    fetchDatabaseManagerWrapper = modules.fetchDatabaseManagerWrapper)
+                    fetchDatabaseManagerWrapper = modules.fetchDatabaseManagerWrapper,
+                    listenerId = modules.listenerId)
         }
 
     }
