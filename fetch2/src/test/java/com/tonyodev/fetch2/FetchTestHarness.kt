@@ -17,6 +17,7 @@ import java.time.Duration
  */
 class FetchTestHarness(
     validated: Boolean = true,
+    val namespace: String = "harness-${System.nanoTime()}",
     configure: FetchConfiguration.Builder.() -> Unit = {}
 ) {
 
@@ -26,7 +27,6 @@ class FetchTestHarness(
         setActiveWifiNetwork(context, validated)
     }
 
-    val namespace = "harness-${System.nanoTime()}"
     val dir: File = File(context.filesDir, namespace).apply { mkdirs() }
     val fetch: Fetch = Fetch.getInstance(
         FetchConfiguration.Builder(context)

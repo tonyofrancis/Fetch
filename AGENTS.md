@@ -119,14 +119,22 @@ go in `StorageResolver.getDirectoryForFileDownloaderTypeParallel(...)`.
 
 ### Namespaces and shared state (important)
 
-`fetch/FetchModulesBuilder.kt` is the composition root (manual dependency injection, no DI framework). It keeps a
-per-namespace `Holder` that caches `HandlerWrapper`, DB wrapper, `DownloadProvider`, `GroupInfoProvider`,
-`DownloadManagerCoordinator` and `ListenerCoordinator`. Several `Fetch` instances with the same namespace share all of
-this, counted by `HandlerWrapper`'s usage counter. `removeNamespaceInstanceReference` tears it down when the count
-reaches 0 (on `Fetch.close()`). Each namespace gets its own DB file and its own background thread.
+`fetch/FetchModulesBuilder.kt` is the composition root (manual dependency injection, no DI framework). It keeps one
+`Holder` per namespace with everything that must be shared: `HandlerWrapper` (the background thread), the database
+wrapper, `DownloadProvider`, `GroupInfoProvider`, `ListenerCoordinator`, `NetworkInfoProvider`, the
+`DownloadManagerCoordinator`, **and the `DownloadManager` and `PriorityListProcessor`** (one queue and one concurrent
+limit per namespace). Only the `FetchHandler` is per instance. Usage is counted on the `HandlerWrapper`;
+`removeNamespaceInstanceReference` tears the holder down when the last instance closes, re-queueing any running
+downloads first.
 
-If you add a long-lived per-namespace component, register it in `Holder` and release it in
-`removeNamespaceInstanceReference`, or you will leak threads, receivers or DB connections.
+Consequences:
+- The queue's settings (concurrent limit, downloaders, network type, priority sort) come from the **first**
+  configuration used for the namespace. Later instances share that queue.
+- `FetchHandlerImpl.close()` must not stop the shared queue or download manager; teardown happens in the builder.
+- Listener registration is deduplicated by identity in `ListenerCoordinator`, and every posted callback re-checks
+  `isRegistered` on the main thread. Notification managers are reference counted there too.
+- If you add a long-lived per-namespace component, put it in `Holder` and release it in
+  `removeNamespaceInstanceReference`, or you will leak threads, callbacks or database connections.
 
 ### Threading rules
 
@@ -228,7 +236,16 @@ Run `./gradlew testDebugUnitTest` before proposing any change. It needs no devic
   "fix" only one side, or older servers and clients will disagree.
 - `Error` enum values carry mutable `throwable` / `httpResponse` fields. They are shared singletons, so concurrent
   failures can overwrite each other's throwable. Don't rely on them for anything but logging.
-- Closing one `Fetch` instance removes the shared notification manager for every instance in the same namespace.
+- `renameCompletedDownloadFile` doesn't work for SAF/content uris (#591): `DocumentsContract.renameDocument` takes a
+  display name and returns a new uri, but `StorageResolver.renameFile` only returns a Boolean. Fixing it needs an API
+  change.
+- Notifications can show a stale "Downloading" state after a download is re-queued without a callback (auto-retry,
+  concurrency or network-type changes): `ListenerCoordinator` doesn't forward onQueued/onWaitingNetwork to the
+  notification manager, and every group update re-posts all of the group's notifications.
+- `FileDownloaderDelegate` checks `interrupted` and then writes DOWNLOADING without a lock, so a pause landing in that
+  gap can leave the row DOWNLOADING with no worker (rare, hard to reproduce).
+- `DefaultFetchNotificationManager`'s constructor calls overridable members (`registerBroadcastReceiver`,
+  `createNotificationChannels`), so subclass fields aren't set yet when they run.
 
 ## Quick "where do I change X?"
 

@@ -177,11 +177,7 @@ open class OkHttpDownloader @JvmOverloads constructor(
     }
 
     override fun verifyContentHash(request: Downloader.ServerRequest, hash: String): Boolean {
-        if (hash.isEmpty()) {
-            return true
-        }
-        val fileMd5 = getFileMd5String(request.file)
-        return fileMd5?.contentEquals(hash) ?: true
+        return contentHashMatchesFile(request.file, hash)
     }
 
     override fun onServerResponse(request: Downloader.ServerRequest, response: Downloader.Response) {
@@ -204,11 +200,10 @@ open class OkHttpDownloader @JvmOverloads constructor(
         if (fileDownloaderType == Downloader.FileDownloaderType.SEQUENTIAL) {
             return mutableSetOf(fileDownloaderType)
         }
-        return try {
-            getRequestSupportedFileDownloaderTypes(request, this)
-        } catch (e: Exception) {
-            mutableSetOf(fileDownloaderType)
-        }
+        // No probe request. The old probe was a full GET whose result getRequestFileDownloaderType ignored,
+        // so every parallel download fetched the body extra times. The parallel downloader works out range
+        // support from its own opening request and falls back to one slice.
+        return mutableSetOf(fileDownloaderType)
     }
 
 }

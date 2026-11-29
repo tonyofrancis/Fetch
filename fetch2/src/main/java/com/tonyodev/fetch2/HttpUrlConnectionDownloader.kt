@@ -13,6 +13,8 @@ import kotlin.collections.HashMap
  * This downloader uses a HttpUrlConnection to perform http requests
  * @see {@link com.tonyodev.fetch2core.Downloader}
  * */
+private const val MAX_REDIRECTS = 10
+
 open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         /**
          * HttpUrlConnectionPreferences to set preference settings for the
@@ -58,7 +60,11 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
     }
 
     override fun execute(request: Downloader.ServerRequest, interruptMonitor: InterruptMonitor): Downloader.Response? {
-        CookieHandler.setDefault(cookieManager)
+        // CookieHandler is process wide. Replacing it on every request wiped out the app's own cookie handler,
+        // so only install Fetch's when the app hasn't set one.
+        if (CookieHandler.getDefault() == null) {
+            CookieHandler.setDefault(cookieManager)
+        }
         var httpUrl = URL(request.url)
         var client = httpUrl.openConnection() as HttpURLConnection
         onPreClientExecute(client, request)
@@ -69,9 +75,11 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         client.connect()
         var responseHeaders = getCleanedHeaders(client.headerFields)
         var code = client.responseCode
-        if ((code == HttpURLConnection.HTTP_MOVED_TEMP
-                        || code == HttpURLConnection.HTTP_MOVED_PERM
-                        || code == HttpURLConnection.HTTP_SEE_OTHER) && getHeaderValue(responseHeaders, "Location") != null) {
+        // HttpURLConnection doesn't follow redirects that change protocol (http <-> https), so follow them here.
+        // A loop, not a single step: chains with more than one hop used to fail with REQUEST_NOT_SUCCESSFUL.
+        var redirects = 0
+        while (isRedirect(code) && getHeaderValue(responseHeaders, "Location") != null && redirects < MAX_REDIRECTS) {
+            redirects++
             try {
                 client.disconnect()
             } catch (_: Exception) {
@@ -130,6 +138,11 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         return response
     }
 
+    private fun isRedirect(code: Int): Boolean {
+        return code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_MOVED_PERM
+                || code == HttpURLConnection.HTTP_SEE_OTHER || code == 307 || code == 308
+    }
+
     private fun isResponseOk(responseCode: Int): Boolean {
         return responseCode in 200..299
     }
@@ -170,11 +183,7 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
     }
 
     override fun verifyContentHash(request: Downloader.ServerRequest, hash: String): Boolean {
-        if (hash.isEmpty()) {
-            return true
-        }
-        val fileHash = getFileMd5String(request.file)
-        return fileHash?.contentEquals(hash) ?: true
+        return contentHashMatchesFile(request.file, hash)
     }
 
     override fun onServerResponse(request: Downloader.ServerRequest, response: Downloader.Response) {
@@ -197,11 +206,10 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         if (fileDownloaderType == Downloader.FileDownloaderType.SEQUENTIAL) {
             return mutableSetOf(fileDownloaderType)
         }
-        return try {
-            getRequestSupportedFileDownloaderTypes(request, this)
-        } catch (e: Exception) {
-            mutableSetOf(fileDownloaderType)
-        }
+        // No probe request. The old probe was a full GET whose result getRequestFileDownloaderType ignored,
+        // so every parallel download fetched the body extra times. The parallel downloader works out range
+        // support from its own opening request and falls back to one slice.
+        return mutableSetOf(fileDownloaderType)
     }
 
     /**

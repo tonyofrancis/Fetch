@@ -1,5 +1,9 @@
 package com.tonyodev.fetch2.fetch
 
+import com.tonyodev.fetch2core.isUriPath
+
+import android.net.Uri
+
 import android.os.Handler
 import android.os.Looper
 import com.tonyodev.fetch2.*
@@ -40,8 +44,10 @@ class FetchHandlerImpl(private val namespace: String,
     private var isTerminating = false
 
     override fun init() {
-        if (fetchNotificationManager != null) {
-            listenerCoordinator.addNotificationManager(fetchNotificationManager)
+        if (fetchNotificationManager != null && listenerCoordinator.addNotificationManager(fetchNotificationManager)) {
+            // Re-register in case an earlier instance released this manager (and unregistered its receiver).
+            // DefaultFetchNotificationManager makes this a no-op when it is already registered.
+            fetchNotificationManager.registerBroadcastReceiver()
         }
         fetchDatabaseManagerWrapper.sanitizeOnFirstEntry()
         if (autoStart) {
@@ -202,10 +208,14 @@ class FetchHandlerImpl(private val namespace: String,
                 }
             }
             EnqueueAction.REPLACE_EXISTING -> {
+                // A content:// document (SAF, MediaStore) can't be recreated once deleted, so the download that
+                // follows failed with FileNotFoundException. Keep the document; it is overwritten and trimmed
+                // to the new size when the download completes.
+                val deleteFile = !isUriPath(downloadInfo.file) || Uri.parse(downloadInfo.file).scheme == "file"
                 if (existingDownload != null) {
-                    deleteDownloads(listOf(existingDownload))
+                    deleteDownloads(listOf(existingDownload), deleteFile)
                 }
-                deleteDownloads(listOf(downloadInfo))
+                deleteDownloads(listOf(downloadInfo), deleteFile)
                 return false
             }
             EnqueueAction.INCREMENT_FILE_NAME -> {
@@ -375,12 +385,14 @@ class FetchHandlerImpl(private val namespace: String,
         return deleteDownloads(fetchDatabaseManagerWrapper.getDownloadsInGroupWithStatus(groupId, statuses))
     }
 
-    private fun deleteDownloads(downloads: List<DownloadInfo>): List<Download> {
+    private fun deleteDownloads(downloads: List<DownloadInfo>, deleteFiles: Boolean = true): List<Download> {
         cancelDownloadsIfDownloading(downloads)
         fetchDatabaseManagerWrapper.delete(downloads)
         downloads.forEach {
             it.status = Status.DELETED
-            storageResolver.deleteFile(it.file)
+            if (deleteFiles) {
+                storageResolver.deleteFile(it.file)
+            }
             fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(it)
         }
         return downloads
@@ -431,7 +443,9 @@ class FetchHandlerImpl(private val namespace: String,
         val download = fetchDatabaseManagerWrapper.get(downloadId)
         if (download != null) {
             cancelDownloadsIfDownloading(listOf(download))
-            if (retryDownload && canRetryDownload(download)) {
+            if ((retryDownload && canRetryDownload(download)) || download.status == Status.DOWNLOADING) {
+                // A running download was just interrupted and its worker won't write again; writing back
+                // DOWNLOADING left it stuck with no worker.
                 download.status = Status.QUEUED
                 download.error = defaultNoError
             }
@@ -467,9 +481,15 @@ class FetchHandlerImpl(private val namespace: String,
                 startPriorityQueueIfNotStarted()
                 return Pair(newDownloadInfo, true)
             } else {
-                delete(listOf(requestId))
+                // Enqueue the new request first. Deleting first destroyed the old download (and its file) even
+                // when the new request was then rejected, and the failure was reported as success.
                 val enqueuePair = enqueue(newRequest)
-                Pair(enqueuePair.first, enqueuePair.second == Error.NONE)
+                if (enqueuePair.second != Error.NONE) {
+                    throw enqueuePair.second.throwable ?: FetchException(enqueuePair.second.name)
+                }
+                deleteDownloads(listOf(oldDownloadInfo))
+                listenerCoordinator.mainListener.onDeleted(oldDownloadInfo)
+                Pair(enqueuePair.first, true)
             }
         } else {
             throw FetchException(REQUEST_DOES_NOT_EXIST)
@@ -511,7 +531,16 @@ class FetchHandlerImpl(private val namespace: String,
         }
         return if (downloadInfo != null) {
             val download = fetchDatabaseManagerWrapper.updateExtras(id, extras)
-            download ?: throw FetchException(REQUEST_DOES_NOT_EXIST)
+                    ?: throw FetchException(REQUEST_DOES_NOT_EXIST)
+            if (download.status == Status.DOWNLOADING) {
+                // The cancel above interrupted the worker, which won't write again. Re-queue so the download
+                // continues instead of staying DOWNLOADING forever.
+                download.status = Status.QUEUED
+                download.error = defaultNoError
+                fetchDatabaseManagerWrapper.update(download)
+                startPriorityQueueIfNotStarted()
+            }
+            download
         } else {
             throw FetchException(REQUEST_DOES_NOT_EXIST)
         }
@@ -659,13 +688,13 @@ class FetchHandlerImpl(private val namespace: String,
             }
             listenerSet.clear()
         }
-        if (fetchNotificationManager != null) {
-            listenerCoordinator.removeNotificationManager(fetchNotificationManager)
+        if (fetchNotificationManager != null && listenerCoordinator.removeNotificationManager(fetchNotificationManager)) {
             listenerCoordinator.cancelOnGoingNotifications(fetchNotificationManager)
+            // It was registered when the manager was created and nothing ever unregistered it.
+            fetchNotificationManager.unregisterBroadcastReceiver()
         }
-        priorityListProcessor.stop()
-        priorityListProcessor.close()
-        downloadManager.close()
+        // The queue and download manager are shared by every instance on this namespace. They are stopped
+        // (and interrupted downloads re-queued) when the last instance releases the namespace.
         FetchModulesBuilder.removeNamespaceInstanceReference(namespace)
     }
 
@@ -743,7 +772,6 @@ class FetchHandlerImpl(private val namespace: String,
                 if (fetchListener == listener) {
                     iterator.remove()
                     logger.d("Removed listener $listener")
-                    break
                 }
             }
             listenerCoordinator.removeListener(listenerId, listener)

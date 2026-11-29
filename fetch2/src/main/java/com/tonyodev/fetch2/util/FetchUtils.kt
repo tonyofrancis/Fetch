@@ -222,3 +222,15 @@ fun awaitFinishOrTimeout(allowTimeInMilliseconds: Long, fetchHandler: FetchHandl
         pendingCount = fetchHandler.getPendingCount()
     }
 }
+
+/**
+ * False for failures the network can't explain: the server answered with an error, or the received file
+ * failed its hash check. Downloaders skip their 5 second "did the network drop?" wait for these, which
+ * otherwise delayed every such error by 5 seconds.
+ */
+fun mayBeCausedByNetworkLoss(throwable: Throwable): Boolean {
+    val message = throwable.message ?: return true
+    return !(message.equals(RESPONSE_NOT_SUCCESSFUL, ignoreCase = true)
+            || message.equals(INVALID_CONTENT_HASH, ignoreCase = true)
+            || message.equals(EMPTY_RESPONSE_BODY, ignoreCase = true))
+}

@@ -32,7 +32,8 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
     private val downloadNotificationsBuilderMap = mutableMapOf<Int, NotificationCompat.Builder>()
     private val downloadNotificationExcludeSet = mutableSetOf<Int>()
 
-    override val notificationManagerAction: String = "DEFAULT_FETCH2_NOTIFICATION_MANAGER_ACTION_" + System.currentTimeMillis()
+    // A UUID, not just the time: two managers created in the same millisecond received each other's actions.
+    override val notificationManagerAction: String = "DEFAULT_FETCH2_NOTIFICATION_MANAGER_ACTION_" + System.currentTimeMillis() + "_" + java.util.UUID.randomUUID()
 
     // A stored instance, not a getter: a getter built a new receiver on every access, so
     // unregisterBroadcastReceiver() always threw "Receiver not registered" and the real one leaked.
@@ -44,6 +45,10 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
 
     }
 
+    // Declared before init: Kotlin runs initializers in order, and init registers the receiver.
+    private val receiverLock = Any()
+    private var receiverRegistered = false
+
     init {
         initialize()
     }
@@ -54,6 +59,12 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
     }
 
     override fun registerBroadcastReceiver() {
+        synchronized(receiverLock) {
+            if (receiverRegistered) {
+                return
+            }
+            receiverRegistered = true
+        }
         if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.registerReceiver(broadcastReceiver, IntentFilter(notificationManagerAction), Context.RECEIVER_NOT_EXPORTED)
         }
@@ -63,6 +74,12 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
     }
 
     override fun unregisterBroadcastReceiver() {
+        synchronized(receiverLock) {
+            if (!receiverRegistered) {
+                return
+            }
+            receiverRegistered = false
+        }
         try {
             context.unregisterReceiver(broadcastReceiver)
         } catch (_: IllegalArgumentException) {
@@ -357,7 +374,9 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
     abstract override fun getFetchInstanceForNamespace(namespace: String): Fetch
 
     override fun getDownloadNotificationTitle(download: Download): String {
-        return download.fileUri.lastPathSegment ?: Uri.parse(download.url).lastPathSegment ?: download.url
+        // SAF document ids look like "primary:Music/Test/song.mp3"; show only the file name.
+        val segment = download.fileUri.lastPathSegment ?: Uri.parse(download.url).lastPathSegment ?: return download.url
+        return segment.substringAfterLast('/').substringAfterLast(':').ifEmpty { segment }
     }
 
     override fun getSubtitleText(context: Context, downloadNotification: DownloadNotification): String {

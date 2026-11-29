@@ -61,6 +61,40 @@ Other
 40. jitpack.yml no longer calls a script that does not exist in the repo.
 41. New JVM/Robolectric test suite: ./gradlew testDebugUnitTest
 
+Fixes for reported GitHub issues and a second review
+42. Fetch instances that share a namespace now share one download queue and one concurrent limit (#672, #560).
+    Before, every getInstance() ran its own queue against the shared database: N instances ran N x the limit,
+    and closing one instance interrupted the others' downloads and left them stuck in DOWNLOADING.
+    The queue settings (limit, downloader, network type) come from the first instance created for the namespace.
+43. Adding the same listener twice no longer delivers every callback twice (#661). removeListener stops delivery
+    as soon as it returns, including callbacks already posted (#653).
+44. Closing one instance no longer turns off notifications for other instances using the same notification
+    manager. The notification receiver is unregistered when the last instance releases it.
+45. content:// downloads no longer fail with EBADF: the output wrapper keeps the ParcelFileDescriptor alive (#594).
+46. Re-downloading over an existing, longer file no longer leaves the old file's tail at the end.
+47. EnqueueAction.REPLACE_EXISTING works with SAF and MediaStore uris (#552).
+48. Resuming after the remote file changed size restarts the download instead of producing a mixed file (#536).
+49. A hash mismatch can no longer become COMPLETED on the next attempt, and Content-MD5 in the standard base64
+    form is accepted.
+50. HttpUrlConnectionDownloader follows redirect chains of up to 10 hops, including 307/308 (#595), and no longer
+    replaces the app's process-wide CookieHandler.
+51. Parallel downloads no longer fetch the whole body in two extra requests before downloading (#651).
+52. replaceExtras and resetAutoRetryAttempts on a running download no longer leave it stuck in DOWNLOADING.
+53. updateRequest to a new file no longer deletes the old download when the new request is rejected, and the
+    failure is reported to func2.
+54. removeListener and other remove calls on a closed instance no longer throw (#659).
+55. A Fetch.getInstance crash from registerNetworkCallback (SecurityException on some Android 11 builds) is
+    handled (#574).
+56. Downloads that were fully written when the app was killed now complete with onCompleted after restart instead
+    of being silently marked COMPLETED.
+57. Database checks on startup use the configured StorageResolver, so custom resolvers keep resume progress.
+58. Errors the network can't explain (HTTP errors, hash mismatch) are reported right away instead of after a
+    5 second network check.
+59. getContentLengthForRequest returns -1 for HTTP errors instead of the error page's size.
+60. Smaller fixes: SAF notification titles show the file name (#554), file_allocation_error keeps its cause
+    (#610), notification action strings are unique per manager, and closing Fetch no longer drops the task that
+    cancels ongoing notifications.
+
 Androidx version 3.4.1
 1. Fix for slow download start on Android 14+. Removed dependency on broadcast receiver
 

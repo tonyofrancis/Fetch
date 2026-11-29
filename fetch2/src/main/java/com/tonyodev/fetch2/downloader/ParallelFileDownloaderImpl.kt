@@ -98,10 +98,12 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             total = initialDownload.total
             downloadInfo.downloaded = downloaded
             downloadInfo.total = total
+            // Without HEAD, ask for one byte. A range-capable server answers 206 with the full size in
+            // Content-Range. The old open-ended request made the server send the whole body just to read headers.
             val openingRequest = if (downloader.getHeadRequestMethodSupported(getRequestForDownload(initialDownload))) {
                 getRequestForDownload(initialDownload, HEAD_REQUEST_METHOD)
             } else {
-                getRequestForDownload(initialDownload)
+                getRequestForDownload(initialDownload, rangeStart = 0, rangeEnd = 0)
             }
             openingResponse = downloader.execute(openingRequest, interruptMonitor)
             if (openingResponse != null) {
@@ -109,6 +111,12 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             }
             if (!interrupted && !terminated && openingResponse?.isSuccessful == true) {
                 total = openingResponse.contentLength
+                if (initialDownload.total > 0 && total > 0 && initialDownload.total != total) {
+                    // The remote file changed size since the saved progress was made. Resuming would stitch
+                    // two different files together, so start over.
+                    logger.d("FileDownloader remote size changed from ${initialDownload.total} to $total, restarting $downloadInfo")
+                    deleteAllInFolderForId(downloadInfo.id, fileTempDir)
+                }
                 if (totalUnknown || total > 0) {
                     downloaded = 0
                     downloadInfo.downloaded = downloaded
@@ -185,6 +193,10 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     downloadInfo.downloaded = downloaded
                     downloadInfo.total = total
                 }
+                // Drop bytes left over from an older, longer file at the same path.
+                synchronized(lock) {
+                    outputResourceWrapper?.truncate(total)
+                }
                 if (!terminated && !interrupted) {
                     delegate?.saveDownloadProgress(downloadInfo)
                 }
@@ -233,7 +245,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                 if (openingResponse != null) {
                     error.httpResponse = copyDownloadResponseNoStream(openingResponse)
                 }
-                if (retryOnNetworkGain) {
+                if (retryOnNetworkGain && mayBeCausedByNetworkLoss(e)) {
                     var disconnectDetected = !networkInfoProvider.isNetworkAvailable
                     for (i in 1..10) {
                         try {

@@ -74,8 +74,19 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
             downloadInfo.downloaded = downloaded
             downloadInfo.total = total
             if (!interrupted && !terminated) {
-                val request = getRequest()
+                var request = getRequest()
                 response = downloader.execute(request, interruptMonitor)
+                if (response != null && response.code == HttpURLConnection.HTTP_PARTIAL && downloaded > 0
+                        && initialDownload.total > 0 && response.contentLength > 0
+                        && response.contentLength != initialDownload.total && !interrupted && !terminated) {
+                    // The remote file changed size since the saved progress was made. Appending the rest of the
+                    // new file to the start of the old one produced a corrupt file, so download it again.
+                    logger.d("FileDownloader remote size changed from ${initialDownload.total} to ${response.contentLength}, restarting $download")
+                    downloader.disconnect(response)
+                    downloaded = 0
+                    request = getRequest()
+                    response = downloader.execute(request, interruptMonitor)
+                }
                 if (response != null) {
                     setIsTotalUnknown(response)
                 }
@@ -84,7 +95,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                     // Only a 206 continues from the saved offset. Any other success code sends the whole body
                     // from byte 0, so the counter must restart too or it won't match the bytes on disk.
                     downloaded = if (response.code == HttpURLConnection.HTTP_PARTIAL) {
-                        initialDownload.downloaded
+                        downloaded
                     } else {
                         0
                     }
@@ -146,6 +157,14 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                     throw FetchException(DOWNLOAD_INCOMPLETE)
                 }
             } else if (isDownloadComplete() && response != null) {
+                if (hashCheckingEnabled && !response.isSuccessful) {
+                    // Nothing was received to verify (e.g. a 416 because the bytes were already on disk), and a
+                    // non-2xx response carries no hash. Accepting it turned an earlier hash failure into COMPLETED.
+                    restartFromScratchOnNextAttempt()
+                    throw FetchException(INVALID_CONTENT_HASH)
+                }
+                // Drop bytes left over from an older, longer file at the same path.
+                outputResourceWrapper?.truncate(downloaded)
                 verifyDownloadCompletion(response)
             }
         } catch (e: Exception) {
@@ -156,7 +175,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 if (response != null) {
                     error.httpResponse = copyDownloadResponseNoStream(response)
                 }
-                if (retryOnNetworkGain) {
+                if (retryOnNetworkGain && mayBeCausedByNetworkLoss(e)) {
                     var disconnectDetected = !networkInfoProvider.isNetworkAvailable
                     for (i in 1..10) {
                         try {
@@ -205,6 +224,14 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
             }
             terminated = true
         }
+    }
+
+    private fun restartFromScratchOnNextAttempt() {
+        downloaded = 0
+        total = -1
+        downloadInfo.downloaded = 0
+        downloadInfo.total = -1
+        downloadBlock.downloadedBytes = 0
     }
 
     private fun isDownloadComplete(): Boolean {
@@ -303,6 +330,8 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                                 download = completedDownload)
                     }
                 } else {
+                    // Retry must download the file again, not resume past the end of a corrupt copy.
+                    restartFromScratchOnNextAttempt()
                     throw FetchException(INVALID_CONTENT_HASH)
                 }
             } else {

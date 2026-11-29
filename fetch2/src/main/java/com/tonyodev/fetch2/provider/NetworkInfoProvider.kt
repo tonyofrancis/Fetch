@@ -53,8 +53,15 @@ class NetworkInfoProvider(private val context: Context,
                     notifyNetworkChangeListeners()
                 }
             }
-            this.networkCallback = networkCallback
-            connectivityManager.registerNetworkCallback(networkRequest, networkCallback)
+            // Some Android 11 builds throw SecurityException here (a platform bug), and any device throws once
+            // an app holds too many callbacks. Without network callbacks the queue still polls with its
+            // capped backoff, so carry on instead of crashing Fetch.getInstance().
+            try {
+                connectivityManager.registerNetworkCallback(networkRequest, networkCallback)
+                this.networkCallback = networkCallback
+            } catch (_: RuntimeException) {
+                this.networkCallback = null
+            }
         } else {
             try {
                 if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -103,7 +110,11 @@ class NetworkInfoProvider(private val context: Context,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && connectivityManager != null) {
                 val networkCallback = this.networkCallback
                 if (networkCallback is ConnectivityManager.NetworkCallback) {
-                    connectivityManager.unregisterNetworkCallback(networkCallback)
+                    try {
+                        connectivityManager.unregisterNetworkCallback(networkCallback)
+                    } catch (_: RuntimeException) {
+                    }
+                    this.networkCallback = null
                 }
             }
         }

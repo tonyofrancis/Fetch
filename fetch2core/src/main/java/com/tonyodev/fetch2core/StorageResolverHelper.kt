@@ -11,8 +11,12 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import java.io.*
 
+/**
+ * The wrapper keeps the ParcelFileDescriptor and closes it. Keeping only its FileDescriptor let the GC
+ * finalize the ParcelFileDescriptor mid-download, which closed the fd and failed writes with EBADF.
+ */
 fun getOutputResourceWrapper(parcelFileDescriptor: ParcelFileDescriptor): OutputResourceWrapper {
-    return getOutputResourceWrapper(parcelFileDescriptor.fileDescriptor)
+    return getOutputResourceWrapper(FileOutputStream(parcelFileDescriptor.fileDescriptor), parcelFileDescriptor)
 }
 
 fun getOutputResourceWrapper(fileDescriptor: FileDescriptor): OutputResourceWrapper {
@@ -20,9 +24,14 @@ fun getOutputResourceWrapper(fileDescriptor: FileDescriptor): OutputResourceWrap
 }
 
 fun getOutputResourceWrapper(fileOutputStream: FileOutputStream): OutputResourceWrapper {
+    return getOutputResourceWrapper(fileOutputStream, null)
+}
+
+private fun getOutputResourceWrapper(fileOutputStream: FileOutputStream, owner: Closeable?): OutputResourceWrapper {
     return object : OutputResourceWrapper() {
 
         private val fileOutputStream = fileOutputStream
+        private val owner = owner
 
         init {
             this.fileOutputStream.channel.position(0)
@@ -40,8 +49,18 @@ fun getOutputResourceWrapper(fileOutputStream: FileOutputStream): OutputResource
             this.fileOutputStream.flush()
         }
 
+        override fun truncate(length: Long) {
+            if (this.fileOutputStream.channel.size() > length) {
+                this.fileOutputStream.channel.truncate(length)
+            }
+        }
+
         override fun close() {
-            this.fileOutputStream.close()
+            try {
+                this.fileOutputStream.close()
+            } finally {
+                owner?.close()
+            }
         }
 
     }
@@ -117,6 +136,12 @@ fun getOutputResourceWrapper(randomAccessFile: RandomAccessFile): OutputResource
 
         override fun flush() {
 
+        }
+
+        override fun truncate(length: Long) {
+            if (this.randomAccessFile.length() > length) {
+                this.randomAccessFile.setLength(length)
+            }
         }
 
         override fun close() {
@@ -241,7 +266,7 @@ fun allocateParcelFileDescriptor(parcelFileDescriptor: ParcelFileDescriptor, con
             fileOutputStream.channel.position(contentLength - 1.toLong())
             fileOutputStream.write(1)
         } catch (e: Exception) {
-            throw IOException(FILE_ALLOCATION_ERROR)
+            throw IOException(FILE_ALLOCATION_ERROR, e)
         }
     }
 }
@@ -259,7 +284,7 @@ fun allocateFile(file: File, contentLength: Long) {
             randomAccessFile.setLength(contentLength)
             randomAccessFile.close()
         } catch (e: Exception) {
-            throw IOException(FILE_ALLOCATION_ERROR)
+            throw IOException(FILE_ALLOCATION_ERROR, e)
         }
     }
 }

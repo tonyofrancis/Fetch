@@ -1049,7 +1049,14 @@ open class FetchImpl(override val namespace: String,
 
     override fun removeListener(listener: FetchListener): Fetch {
         synchronized(lock) {
-            throwExceptionIfClosed()
+            // close() already released every listener and observer. Throwing here crashed apps that clean up
+            // in onPause/onDestroy after another screen closed the shared instance.
+            if (isClosed) {
+                return this
+            }
+            // Remove right away so no further callbacks reach the listener once this returns (callers usually
+            // tear down UI next). The posted call also runs after any addListener still queued before it.
+            fetchHandler.removeListener(listener)
             handlerWrapper.post {
                 fetchHandler.removeListener(listener)
             }
@@ -1076,7 +1083,11 @@ open class FetchImpl(override val namespace: String,
 
     override fun removeFetchObserversForDownload(downloadId: Int, vararg fetchObservers: FetchObserver<Download>): Fetch {
         synchronized(lock) {
-            throwExceptionIfClosed()
+            // close() already released every listener and observer. Throwing here crashed apps that clean up
+            // in onPause/onDestroy after another screen closed the shared instance.
+            if (isClosed) {
+                return this
+            }
             handlerWrapper.post {
                 fetchHandler.removeFetchObserversForDownload(downloadId, *fetchObservers)
             }
@@ -1278,7 +1289,11 @@ open class FetchImpl(override val namespace: String,
 
     override fun removeActiveDownloadsObserver(fetchObserver: FetchObserver<Boolean>): Fetch {
         synchronized(lock) {
-            throwExceptionIfClosed()
+            // close() already released every listener and observer. Throwing here crashed apps that clean up
+            // in onPause/onDestroy after another screen closed the shared instance.
+            if (isClosed) {
+                return this
+            }
             handlerWrapper.post {
                 // CopyOnWriteArraySet iterators don't support remove().
                 if (activeDownloadsSet.removeAll { it.fetchObserver == fetchObserver }) {

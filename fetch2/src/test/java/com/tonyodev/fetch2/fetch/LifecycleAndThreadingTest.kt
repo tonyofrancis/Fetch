@@ -46,7 +46,7 @@ class LifecycleAndThreadingTest {
     }
 
     private fun harness(validated: Boolean = true, configure: FetchConfiguration.Builder.() -> Unit = {}) =
-        FetchTestHarness(validated, configure).also { harnesses.add(it) }
+        FetchTestHarness(validated, configure = configure).also { harnesses.add(it) }
 
     private fun FetchTestHarness.status(id: Int): Status? {
         val result = AtomicReference<Download?>()

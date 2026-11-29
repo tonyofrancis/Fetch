@@ -12,7 +12,7 @@ import com.tonyodev.fetch2.database.migration.Migration
 import com.tonyodev.fetch2.exception.FetchException
 import com.tonyodev.fetch2.fetch.LiveSettings
 import com.tonyodev.fetch2.util.defaultNoError
-import com.tonyodev.fetch2core.DefaultStorageResolver
+import com.tonyodev.fetch2core.StorageResolver
 import com.tonyodev.fetch2core.Extras
 import com.tonyodev.fetch2core.Logger
 
@@ -23,7 +23,7 @@ class FetchDatabaseManagerImpl(context: Context,
                                migrations: Array<Migration>,
                                private val liveSettings: LiveSettings,
                                private val fileExistChecksEnabled: Boolean,
-                               private val defaultStorageResolver: DefaultStorageResolver) : FetchDatabaseManager<DownloadInfo> {
+                               private val defaultStorageResolver: StorageResolver) : FetchDatabaseManager<DownloadInfo> {
 
     @Volatile
     private var closed = false
@@ -304,12 +304,10 @@ class FetchDatabaseManagerImpl(context: Context,
 
     private fun onDownloading(downloadInfo: DownloadInfo, firstEntry: Boolean) {
         if (firstEntry) {
-            val status = if (downloadInfo.downloaded > 0 && downloadInfo.total > 0 && downloadInfo.downloaded >= downloadInfo.total) {
-                Status.COMPLETED
-            } else {
-                Status.QUEUED
-            }
-            downloadInfo.status = status
+            // Always re-queue, even when every byte looks downloaded. Marking it COMPLETED here skipped the
+            // hash check and never sent onCompleted. Re-queued, the downloader confirms the file (a resume
+            // past the end gets a 416) and completes it through the normal path, with callbacks.
+            downloadInfo.status = Status.QUEUED
             downloadInfo.error = defaultNoError
             updatedDownloadsList.add(downloadInfo)
         }

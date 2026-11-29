@@ -251,6 +251,28 @@ fun isParallelDownloadingSupported(code: Int, headers: Map<String, List<String>>
     return acceptRanges(code, headers)
 }
 
+/**
+ * True when the file at [file] matches [hash]. Accepts the RFC 1864 base64 form of Content-MD5 and the hex form
+ * some servers send. Comparing only against lowercase hex rejected every valid file from standard servers.
+ * Returns true when there is nothing to compare (empty hash, or a file whose hash can't be computed).
+ */
+fun contentHashMatchesFile(file: String, hash: String): Boolean {
+    val expected = hash.trim()
+    if (expected.isEmpty()) {
+        return true
+    }
+    val fileHex = getFileMd5String(file) ?: return true
+    if (fileHex.equals(expected, ignoreCase = true)) {
+        return true
+    }
+    return try {
+        val decoded = java.util.Base64.getDecoder().decode(expected)
+        decoded.joinToString("") { "%02x".format(it) }.equals(fileHex, ignoreCase = true)
+    } catch (e: IllegalArgumentException) {
+        false
+    }
+}
+
 fun getRequestSupportedFileDownloaderTypes(
         request: Downloader.ServerRequest,
         downloader: Downloader<*, *>
@@ -335,7 +357,8 @@ fun getRequestContentLength(request: Downloader.ServerRequest, downloader: Downl
     return try {
         val response = downloader.execute(request, getSimpleInterruptMonitor())
         val headers = response?.responseHeaders ?: emptyMap()
-        val contentLength = getContentLengthFromHeader(headers, -1L)
+        // A 4xx/5xx Content-Length is the size of the error page, not of the file.
+        val contentLength = if (response?.isSuccessful == true) getContentLengthFromHeader(headers, -1L) else -1L
         if (response != null) {
             downloader.disconnect(response)
         }

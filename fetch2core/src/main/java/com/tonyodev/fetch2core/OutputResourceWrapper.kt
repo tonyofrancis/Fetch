@@ -26,4 +26,13 @@ abstract class OutputResourceWrapper : Closeable {
     @Throws(IOException::class)
     abstract fun flush()
 
+    /**
+     * Cuts the resource to [length] bytes. Fetch calls this when a download completes so that bytes left from
+     * an older, longer file at the same path don't remain at the end. The default does nothing; override it
+     * in custom wrappers that can truncate.
+     * */
+    @Throws(IOException::class)
+    open fun truncate(length: Long) {
+    }
+
 }
