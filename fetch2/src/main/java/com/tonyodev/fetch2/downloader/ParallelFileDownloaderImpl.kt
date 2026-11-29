@@ -98,14 +98,26 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             total = initialDownload.total
             downloadInfo.downloaded = downloaded
             downloadInfo.total = total
-            // Without HEAD, ask for one byte. A range-capable server answers 206 with the full size in
-            // Content-Range. The old open-ended request made the server send the whole body just to read headers.
-            val openingRequest = if (downloader.getHeadRequestMethodSupported(getRequestForDownload(initialDownload))) {
-                getRequestForDownload(initialDownload, HEAD_REQUEST_METHOD)
-            } else {
-                getRequestForDownload(initialDownload, rangeStart = 0, rangeEnd = 0)
+            // Without HEAD, ask an HTTP server for one byte: a range-capable server answers 206 with the full size
+            // in Content-Range, instead of sending the whole body just so its headers can be read.
+            // FetchFileServer treats the range end as exclusive and reports only the bytes it sends, so it still
+            // gets the open-ended request (it is a local transfer, and the response is disconnected right away).
+            val headSupported = downloader.getHeadRequestMethodSupported(getRequestForDownload(initialDownload))
+            val probeOneByte = !headSupported && downloader !is FileServerDownloader
+            var openingRequest = when {
+                headSupported -> getRequestForDownload(initialDownload, HEAD_REQUEST_METHOD)
+                probeOneByte -> getRequestForDownload(initialDownload, rangeStart = 0, rangeEnd = 0)
+                else -> getRequestForDownload(initialDownload)
             }
             openingResponse = downloader.execute(openingRequest, interruptMonitor)
+            if (probeOneByte && openingResponse != null && openingResponse.code == HttpURLConnection.HTTP_PARTIAL
+                    && !hasContentRangeTotal(openingResponse.responseHeaders) && !interrupted && !terminated) {
+                // "Content-Range: bytes 0-0/*" gives no file size, and Content-Length is just the 1 byte sent.
+                // Ask for the whole file to learn its size, as before.
+                downloader.disconnect(openingResponse)
+                openingRequest = getRequestForDownload(initialDownload)
+                openingResponse = downloader.execute(openingRequest, interruptMonitor)
+            }
             if (openingResponse != null) {
                 setIsTotalUnknown(openingResponse)
             }

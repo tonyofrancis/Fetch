@@ -266,7 +266,8 @@ fun contentHashMatchesFile(file: String, hash: String): Boolean {
         return true
     }
     return try {
-        val decoded = java.util.Base64.getDecoder().decode(expected)
+        // android.util.Base64, not java.util.Base64: the latter only exists from API 26 and minSdk is 23.
+        val decoded = android.util.Base64.decode(expected, android.util.Base64.DEFAULT)
         decoded.joinToString("") { "%02x".format(it) }.equals(fileHex, ignoreCase = true)
     } catch (e: IllegalArgumentException) {
         false
@@ -315,6 +316,14 @@ fun acceptRanges(
     // which silently corrupted files.
     val acceptsRanges = code == HttpURLConnection.HTTP_PARTIAL || acceptRangeValue?.lowercase() == "bytes"
     return contentLength > -1L && acceptsRanges && transferValue?.lowercase() != "chunked"
+}
+
+// True when a Content-Range header states the full size ("bytes 0-0/1234"), false when it is absent or the
+// size is unknown ("bytes 0-0/*").
+fun hasContentRangeTotal(headers: Map<String, List<String>>): Boolean {
+    val contentRange = getHeaderValue(headers, HEADER_CONTENT_RANGE, HEADER_CONTENT_RANGE_LEGACY, HEADER_CONTENT_RANGE_COMPAT)
+            ?: return false
+    return (contentRange.substringAfterLast('/', "").trim().toLongOrNull() ?: -1L) >= 0L
 }
 
 fun getContentLengthFromHeader(headers: Map<String, List<String>>, defaultValue: Long): Long {

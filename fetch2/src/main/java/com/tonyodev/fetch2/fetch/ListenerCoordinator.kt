@@ -20,6 +20,10 @@ class ListenerCoordinator(val namespace: String,
     private val fetchGroupListenerMap = mutableMapOf<Int, MutableSet<WeakReference<FetchGroupListener>>>()
     private val fetchNotificationManagerList = mutableListOf<FetchNotificationManager>()
     private val notificationManagerUsers = mutableMapOf<FetchNotificationManager, Int>()
+    // Downloads whose notification is on screen (they started or resumed and haven't ended or paused). Re-queues
+    // update only these: forwarding every onQueued posted a notification per enqueued download, and Android drops
+    // an app's notifications past about 50.
+    private val shownNotificationIds = mutableSetOf<Int>()
     private val fetchNotificationHandler = run {
         val handlerThread = HandlerThread("FetchNotificationsIO")
         handlerThread.start()
@@ -175,12 +179,14 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onQueued(download: Download, waitingOnNetwork: Boolean) {
             synchronized(lock) {
-                // Re-queues (auto-retry, freeze, concurrency or network-type changes) must reach the
-                // notification too, or it keeps showing "Downloading".
-                fetchNotificationHandler.post {
-                    synchronized(lock) {
-                        for (fetchNotificationManager in fetchNotificationManagerList) {
-                            if (fetchNotificationManager.postDownloadUpdate(download)) break
+                // Re-queues (auto-retry, freeze, concurrency or network-type changes) must reach a notification
+                // that is showing, or it keeps showing "Downloading". Downloads that never started get none.
+                if (shownNotificationIds.contains(download.id)) {
+                    fetchNotificationHandler.post {
+                        synchronized(lock) {
+                            for (fetchNotificationManager in fetchNotificationManagerList) {
+                                if (fetchNotificationManager.postDownloadUpdate(download)) break
+                            }
                         }
                     }
                 }
@@ -234,12 +240,14 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onWaitingNetwork(download: Download) {
             synchronized(lock) {
-                // Re-queues (auto-retry, freeze, concurrency or network-type changes) must reach the
-                // notification too, or it keeps showing "Downloading".
-                fetchNotificationHandler.post {
-                    synchronized(lock) {
-                        for (fetchNotificationManager in fetchNotificationManagerList) {
-                            if (fetchNotificationManager.postDownloadUpdate(download)) break
+                // Re-queues (auto-retry, freeze, concurrency or network-type changes) must reach a notification
+                // that is showing, or it keeps showing "Downloading". Downloads that never started get none.
+                if (shownNotificationIds.contains(download.id)) {
+                    fetchNotificationHandler.post {
+                        synchronized(lock) {
+                            for (fetchNotificationManager in fetchNotificationManagerList) {
+                                if (fetchNotificationManager.postDownloadUpdate(download)) break
+                            }
                         }
                     }
                 }
@@ -293,6 +301,7 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onCompleted(download: Download) {
             synchronized(lock) {
+                shownNotificationIds.remove(download.id)
                 fetchNotificationHandler.post {
                     synchronized(lock) {
                         for (fetchNotificationManager in fetchNotificationManagerList) {
@@ -350,6 +359,7 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onError(download: Download, error: Error, throwable: Throwable?) {
             synchronized(lock) {
+                shownNotificationIds.remove(download.id)
                 fetchNotificationHandler.post {
                     synchronized(lock) {
                         for (fetchNotificationManager in fetchNotificationManagerList) {
@@ -438,6 +448,7 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onStarted(download: Download, downloadBlocks: List<DownloadBlock>, totalBlocks: Int) {
             synchronized(lock) {
+                shownNotificationIds.add(download.id)
                 fetchNotificationHandler.post {
                     synchronized(lock) {
                         for (fetchNotificationManager in fetchNotificationManagerList) {
@@ -495,6 +506,7 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onProgress(download: Download, etaInMilliSeconds: Long, downloadedBytesPerSecond: Long) {
             synchronized(lock) {
+                shownNotificationIds.add(download.id)
                 fetchNotificationHandler.post {
                     synchronized(lock) {
                         for (fetchNotificationManager in fetchNotificationManagerList) {
@@ -552,6 +564,7 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onPaused(download: Download) {
             synchronized(lock) {
+                shownNotificationIds.remove(download.id)
                 fetchNotificationHandler.post {
                     synchronized(lock) {
                         for (fetchNotificationManager in fetchNotificationManagerList) {
@@ -609,6 +622,7 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onResumed(download: Download) {
             synchronized(lock) {
+                shownNotificationIds.add(download.id)
                 fetchNotificationHandler.post {
                     synchronized(lock) {
                         for (fetchNotificationManager in fetchNotificationManagerList) {
@@ -666,6 +680,7 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onCancelled(download: Download) {
             synchronized(lock) {
+                shownNotificationIds.remove(download.id)
                 fetchNotificationHandler.post {
                     synchronized(lock) {
                         for (fetchNotificationManager in fetchNotificationManagerList) {
@@ -723,6 +738,7 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onRemoved(download: Download) {
             synchronized(lock) {
+                shownNotificationIds.remove(download.id)
                 fetchNotificationHandler.post {
                     synchronized(lock) {
                         for (fetchNotificationManager in fetchNotificationManagerList) {
@@ -780,6 +796,7 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onDeleted(download: Download) {
             synchronized(lock) {
+                shownNotificationIds.remove(download.id)
                 fetchNotificationHandler.post {
                     synchronized(lock) {
                         for (fetchNotificationManager in fetchNotificationManagerList) {
@@ -842,6 +859,7 @@ class ListenerCoordinator(val namespace: String,
             fetchGroupListenerMap.clear()
             fetchNotificationManagerList.clear()
             notificationManagerUsers.clear()
+            shownNotificationIds.clear()
             downloadsObserverMap.clear()
             // clearAll() runs when the namespace is torn down. Quit the notification thread too, or every
             // getInstance()/close() cycle leaks one live "FetchNotificationsIO" thread. quitSafely() still runs

@@ -54,7 +54,7 @@ class FileServerEndToEndTest {
         return resource
     }
 
-    private fun downloadFromServer(resourceId: Long, target: String): Download {
+    private fun downloadFromServer(resourceId: Long, target: String, harness: FetchTestHarness = this.harness): Download {
         val url = FetchFileServerUriBuilder()
             .setHostInetAddress("127.0.0.1", server.port)
             .setFileResourceIdentifier(resourceId)
@@ -85,6 +85,27 @@ class FileServerEndToEndTest {
         assertEquals("error=${download.error}", Status.COMPLETED, download.status)
         assertArrayEquals(content, File(download.file).readBytes())
         assertEquals(content.size.toLong(), download.total)
+    }
+
+    /**
+     * Regression: the parallel downloader's opening request became "bytes=0-0" to read the size cheaply. FetchFileServer
+     * treats the range end as exclusive, answered with a length of 0, and every parallel download failed.
+     */
+    @Test
+    fun parallelDownloadFromTheFileServer() {
+        val content = randomBytes(300_000, seed = 7)
+        share("parallel.bin", content, id = 3003)
+        val parallel = FetchTestHarness(configure = {
+            setFileServerDownloader(FetchFileServerDownloader(com.tonyodev.fetch2core.Downloader.FileDownloaderType.PARALLEL))
+        })
+        try {
+            val download = downloadFromServer(3003, parallel.file("parallel.bin"), parallel)
+
+            assertEquals("error=${download.error}", Status.COMPLETED, download.status)
+            assertArrayEquals(content, File(download.file).readBytes())
+        } finally {
+            parallel.close()
+        }
     }
 
     /** Regression: names with quotes produced invalid catalog JSON, breaking the catalog for every client. */

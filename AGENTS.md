@@ -231,6 +231,10 @@ Run `./gradlew testDebugUnitTest` before proposing any change. It needs no devic
 ## Known stale or odd things (verify before relying on them)
 
 - `.travis.yml` targets an old SDK/emulator matrix and Travis CI is likely inactive. There is no GitHub Actions workflow.
+- The parallel downloader learns the file size from a `bytes=0-0` request (HTTP) but sends FetchFileServer an
+  open-ended range: the file server's `rangeEnd` is exclusive and its length is the bytes it sends.
+- minSdk is 23: check new JDK APIs against it (`./gradlew :fetch2core:lintDebug`, issue `NewApi`). For example
+  use `android.util.Base64`, not `java.util.Base64` (API 26).
 - The HTTP `Range` end sent for parallel slices is one byte past the slice end (`endBytes` is exclusive, HTTP is
   inclusive). It is harmless: the extra byte is ignored. FetchFileServer treats `rangeEnd` as exclusive, so don't
   "fix" only one side, or older servers and clients will disagree.

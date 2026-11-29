@@ -87,6 +87,17 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                     request = getRequest()
                     response = downloader.execute(request, interruptMonitor)
                 }
+                if (response != null && response.code == HTTP_RANGE_NOT_SATISFIABLE && hashCheckingEnabled
+                        && downloaded > 0 && downloaded >= initialDownload.total && !interrupted && !terminated) {
+                    // Every byte is already on disk (e.g. the app died before the download was marked complete),
+                    // but a 416 carries no hash to check them against. Download the file again so it can be
+                    // verified, instead of failing a download that is probably fine.
+                    logger.d("FileDownloader re-downloading $download to verify its hash")
+                    downloader.disconnect(response)
+                    downloaded = 0
+                    request = getRequest()
+                    response = downloader.execute(request, interruptMonitor)
+                }
                 if (response != null) {
                     setIsTotalUnknown(response)
                 }
@@ -387,3 +398,5 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
     }
 
 }
+
+private const val HTTP_RANGE_NOT_SATISFIABLE = 416

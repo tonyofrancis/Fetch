@@ -30,10 +30,13 @@ fun Context.isNetworkAvailable(): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         val network = connectivityManager.activeNetwork ?: return false
         val networkCapabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
-        // Don't require NET_CAPABILITY_VALIDATED. It is missing on captive portals, LAN-only Wi-Fi (the
-        // FetchFileServer use case) and in regions where Android's connectivity probe is blocked, which
-        // kept NetworkType.ALL downloads queued forever. It also arrives after onAvailable fires.
+        // Don't require NET_CAPABILITY_VALIDATED. It is missing on LAN-only Wi-Fi (the FetchFileServer use case)
+        // and in regions where Android's connectivity probe is blocked, which kept NetworkType.ALL downloads
+        // queued forever. It also arrives after onAvailable fires.
+        // A detected captive portal is different: until the user signs in, every request gets the portal's
+        // login page, which would be saved as the downloaded file.
         return networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
     } else {
         val activeNetworkInfo = connectivityManager.activeNetworkInfo
         return activeNetworkInfo != null && activeNetworkInfo.isConnected

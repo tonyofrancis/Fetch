@@ -50,7 +50,9 @@ class FetchHandlerImpl(private val namespace: String,
             fetchNotificationManager.registerBroadcastReceiver()
         }
         fetchDatabaseManagerWrapper.sanitizeOnFirstEntry()
-        if (autoStart) {
+        // The queue is shared by every instance on this namespace. If another instance froze it, a new
+        // instance must not un-freeze it; only unfreeze() does that.
+        if (autoStart && !priorityListProcessor.isPaused) {
             priorityListProcessor.start()
         }
     }

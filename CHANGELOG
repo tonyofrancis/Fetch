@@ -21,8 +21,9 @@ Download engine fixes
     checks no longer open the file for writing.
 
 Network fixes
-14. Regression from 3.4.0: downloads on networks without NET_CAPABILITY_VALIDATED (LAN-only Wi-Fi, captive
-    portals) never started. Only NET_CAPABILITY_INTERNET is required now.
+14. Regression from 3.4.0: downloads on networks without NET_CAPABILITY_VALIDATED (LAN-only Wi-Fi, regions where
+    Android's connectivity check is blocked) never started. NET_CAPABILITY_INTERNET is required now, and
+    downloads still wait while Android reports an unsigned-in captive portal.
 15. Network changes reported through onCapabilitiesChanged now wake the queue. The retry backoff is capped at 5 minutes.
 16. FetchFileServer (fetchlocal://) downloads are not blocked by the internet check.
 17. The internetCheckUrl probe runs once per queue pass and closes its connection.
@@ -106,6 +107,13 @@ Fixes for reported GitHub issues and a second review
 65. DefaultFetchNotificationManager no longer calls overridable methods from its constructor, so subclasses can
     use their own fields in createNotificationChannels and registerBroadcastReceiver.
 66. FetchGroupListener.onWaitingNetwork is delivered on the main thread like every other group callback.
+67. Only downloads that have a notification get a "queued" update; downloads waiting in the queue get none.
+68. With hash checking on, a download whose bytes were all written before the app was killed is downloaded again
+    to verify it instead of failing with INVALID_CONTENT_HASH.
+69. Parallel downloads read the file size from a 1-byte request, fall back to a full request when the server
+    doesn't state the size, and keep the full request for FetchFileServer.
+70. Creating another Fetch instance on a namespace no longer un-freezes a queue that freeze() stopped.
+71. Content-MD5 decoding no longer uses java.util.Base64, which crashed on Android 6.0-7.1.
 
 Androidx version 3.4.1
 1. Fix for slow download start on Android 14+. Removed dependency on broadcast receiver

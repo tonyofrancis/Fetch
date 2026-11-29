@@ -93,16 +93,22 @@ class NotificationManagerTest {
         h.awaitMain(message = "queued notification after freeze") { manager.lastStatus(request.id) == Status.QUEUED }
     }
 
-    /** Regression: an automatic retry re-queued the download, but onQueued never reached the notification manager. */
+    /**
+     * Regression: an automatic retry re-queued a running download, but onQueued never reached the notification
+     * manager, so the notification kept showing "Downloading". The first attempt breaks off mid-transfer.
+     */
     @Test
     fun autoRetryUpdatesTheNotification() {
         val manager = RecordingNotificationManager(ApplicationProvider.getApplicationContext())
-        val inner = ContentDispatcher(randomBytes(4096), supportsRanges = true)
+        val inner = ContentDispatcher(randomBytes(64_000), supportsRanges = true)
         val failedOnce = AtomicBoolean(false)
         val dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
-                    if (request.method == "GET" && failedOnce.compareAndSet(false, true)) MockResponse().setResponseCode(503)
-                    else inner.dispatch(request)
+                    if (request.method == "GET" && failedOnce.compareAndSet(false, true)) {
+                        inner.dispatch(request).setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                    } else {
+                        inner.dispatch(request)
+                    }
         }
         val h = start(dispatcher, manager) { setAutoRetryMaxAttempts(2) }
         val request = h.enqueue("retry.bin")

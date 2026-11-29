@@ -52,12 +52,13 @@ class FetchTestHarness(
 
     companion object {
         /** Robolectric's default network has no capabilities, so Fetch would treat the device as offline. */
-        fun setActiveWifiNetwork(context: Context, validated: Boolean) {
+        fun setActiveWifiNetwork(context: Context, validated: Boolean, captivePortal: Boolean = false) {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val caps = ShadowNetworkCapabilities.newInstance()
             shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             if (validated) shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (captivePortal) shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
             shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
         }
     }
