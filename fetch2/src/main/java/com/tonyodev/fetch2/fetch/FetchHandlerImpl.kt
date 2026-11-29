@@ -60,168 +60,139 @@ class FetchHandlerImpl(private val namespace: String,
     }
 
     override fun enqueueBatch(requests: List<Request>): List<Pair<DownloadInfo, Boolean>> {
-        val downloadInfos = mutableListOf<DownloadInfo>()
-        val existingUpdates = mutableListOf<DownloadInfo>()
-        val results = mutableListOf<Pair<DownloadInfo, Boolean>>()
-        val reservedFiles = mutableSetOf<String>()
-        requests.forEach {
-            val downloadInfo = it.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
-
-            downloadInfo.namespace = namespace
-            val existing = prepareDownloadInfoForEnqueue(downloadInfo, reservedFiles)
-            reservedFiles.add(downloadInfo.file)
-            if (downloadInfo.status != Status.COMPLETED) {
-                downloadInfo.status = if (it.downloadOnEnqueue) {
-                    Status.QUEUED
-                } else {
-                    Status.ADDED
-                }
-                if (!existing) {
-                    downloadInfos.add(downloadInfo)
-                } else {
-                    existingUpdates.add(downloadInfo)
-                }
-            } else {
-                results.add(Pair(downloadInfo, true))
-            }
-        }
-        if (downloadInfos.isNotEmpty()) {
-            results.addAll(fetchDatabaseManagerWrapper.insert(downloadInfos))
-        }
-        if (existingUpdates.isNotEmpty()) {
-            fetchDatabaseManagerWrapper.update(existingUpdates)
-            existingUpdates.forEach { results.add(Pair(it, true)) }
-        }
+        val downloads = storeRequests(requests)
         startPriorityQueueIfNotStarted()
-        return results
+        return downloads.map { Pair(it, true) }
     }
 
     private fun enqueueRequests(requests: List<Request>): List<Pair<Download, Error>> {
-        val results = mutableListOf<Pair<Download, Error>>()
-        requests.forEach {
-            val downloadInfo = it.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
-            downloadInfo.namespace = namespace
+        val results = requests.map { request ->
             try {
-                val existing = prepareDownloadInfoForEnqueue(downloadInfo)
-                if (downloadInfo.status != Status.COMPLETED) {
-                    downloadInfo.status = if (it.downloadOnEnqueue) {
-                        Status.QUEUED
-                    } else {
-                        Status.ADDED
-                    }
-                    if (!existing) {
-                        val downloadPair = fetchDatabaseManagerWrapper.insert(downloadInfo)
-                        logger.d("Enqueued download ${downloadPair.first}")
-                        results.add(Pair(downloadPair.first, Error.NONE))
-                        startPriorityQueueIfNotStarted()
-                    } else {
-                        fetchDatabaseManagerWrapper.update(downloadInfo)
-                        logger.d("Updated download $downloadInfo")
-                        results.add(Pair(downloadInfo, Error.NONE))
-                    }
-                } else {
-                    results.add(Pair(downloadInfo, Error.NONE))
-                }
+                val download = storeRequests(listOf(request)).single()
                 if (prioritySort == PrioritySort.DESC && !downloadManager.canAccommodateNewDownload()) {
-                    priorityListProcessor.pause()
+                    freeze()
                 }
+                Pair(download, Error.NONE)
             } catch (e: Exception) {
-                val error = getErrorFromThrowable(e)
-                error.throwable = e
-                results.add(Pair(downloadInfo, error))
+                val info = request.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
+                info.namespace = namespace
+                Pair(info, getErrorFromThrowable(e))
             }
         }
         startPriorityQueueIfNotStarted()
         return results
     }
 
-    private fun prepareDownloadInfoForEnqueue(downloadInfo: DownloadInfo,
-                                              reservedFiles: MutableSet<String> = mutableSetOf()): Boolean {
-        val modifiesExisting = downloadInfo.enqueueAction == EnqueueAction.UPDATE_ACCORDINGLY
-                || downloadInfo.enqueueAction == EnqueueAction.REPLACE_EXISTING
-        if (modifiesExisting) {
-            cancelDownloadsIfDownloading(listOf(downloadInfo))
-        }
-        var existingDownload = fetchDatabaseManagerWrapper.getByFile(downloadInfo.file)
-        if (existingDownload == null) {
-            if (downloadInfo.enqueueAction != EnqueueAction.INCREMENT_FILE_NAME) {
-                if (createFileOnEnqueue) {
-                    storageResolver.createFile(downloadInfo.file)
-                }
+    private fun storeRequests(requests: List<Request>): List<DownloadInfo> {
+        if (requests.isEmpty()) return emptyList()
+        val reservedFiles = mutableSetOf<String>()
+        val reservedIds = mutableSetOf<Int>()
+        val downloads = requests.map { request ->
+            val info = request.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
+            info.namespace = namespace
+            if (info.enqueueAction == EnqueueAction.INCREMENT_FILE_NAME) {
+                info.file = getUniqueIncrementedFilePath(info.file, reservedFiles)
+                info.id = getUniqueId(info.url, info.file)
             }
-        } else if (modifiesExisting) {
-            cancelDownloadsIfDownloading(listOf(existingDownload))
-            existingDownload = fetchDatabaseManagerWrapper.getByFile(downloadInfo.file)
-            if (existingDownload != null && existingDownload.status == Status.DOWNLOADING) {
-                existingDownload.status = Status.QUEUED
-                try {
-                    fetchDatabaseManagerWrapper.update(existingDownload)
-                } catch (e: Exception) {
-                    logger.e(e.message ?: "", e)
-                }
-            } else if (existingDownload?.status == Status.COMPLETED
-                    && downloadInfo.enqueueAction == EnqueueAction.UPDATE_ACCORDINGLY) {
-                if (!storageResolver.fileExists(existingDownload.file)) {
-                    try {
-                        fetchDatabaseManagerWrapper.delete(existingDownload)
-                    } catch (e: Exception) {
-                        logger.e(e.message ?: "", e)
-                    }
-                    existingDownload = null
-                    if (createFileOnEnqueue) {
-                        storageResolver.createFile(downloadInfo.file)
-                    }
-                }
+            val existing = fetchDatabaseManagerWrapper.getByFile(info.file)
+            if (!reservedFiles.add(info.file) || existing != null &&
+                    (info.enqueueAction == EnqueueAction.DO_NOT_ENQUEUE_IF_EXISTING ||
+                            info.enqueueAction == EnqueueAction.INCREMENT_FILE_NAME)) {
+                throw FetchException(REQUEST_WITH_FILE_PATH_ALREADY_EXIST)
             }
+            if (!reservedIds.add(info.id) || (existing?.id != info.id && fetchDatabaseManagerWrapper.get(info.id) != null)) {
+                throw FetchException(UNIQUE_ID_DATABASE)
+            }
+            info
         }
-        return when (downloadInfo.enqueueAction) {
-            EnqueueAction.UPDATE_ACCORDINGLY -> {
-                if (existingDownload != null) {
-                    downloadInfo.downloaded = existingDownload.downloaded
-                    downloadInfo.total = existingDownload.total
-                    downloadInfo.error = existingDownload.error
-                    downloadInfo.status = existingDownload.status
-                    if (downloadInfo.status != Status.COMPLETED) {
-                        downloadInfo.status = Status.QUEUED
-                        downloadInfo.error = defaultNoError
-                    }
-                    if (downloadInfo.status == Status.COMPLETED && !storageResolver.fileExists(downloadInfo.file)) {
-                        if (createFileOnEnqueue) {
-                            storageResolver.createFile(downloadInfo.file)
+
+        val createdFiles = mutableListOf<String>()
+        val previous = mutableListOf<DownloadInfo>()
+        val copiedProgress = mutableListOf<File>()
+        try {
+            for (info in downloads) {
+                val fileExists = storageResolver.fileExists(info.file)
+                // A content URI is an existing provider handle. Opening it for creation may truncate it.
+                if (!fileExists && createFileOnEnqueue && !info.file.startsWith("content://")) {
+                    val increment = info.enqueueAction == EnqueueAction.INCREMENT_FILE_NAME
+                    val path = storageResolver.createFile(info.file, increment)
+                    if (path != info.file) {
+                        reservedFiles.remove(info.file)
+                        reservedIds.remove(info.id)
+                        info.file = path
+                        info.id = getUniqueId(info.url, path)
+                        if (!reservedFiles.add(path) || fetchDatabaseManagerWrapper.getByFile(path) != null) {
+                            throw FetchException(REQUEST_WITH_FILE_PATH_ALREADY_EXIST)
                         }
-                        downloadInfo.downloaded = 0L
-                        downloadInfo.total = -1L
-                        downloadInfo.status = Status.QUEUED
-                        downloadInfo.error = defaultNoError
+                        if (!reservedIds.add(info.id) || fetchDatabaseManagerWrapper.get(info.id) != null) {
+                            throw FetchException(UNIQUE_ID_DATABASE)
+                        }
                     }
-                    true
-                } else {
-                    false
+                    createdFiles.add(path)
+                }
+                val existing = fetchDatabaseManagerWrapper.getByFile(info.file)
+                info.status = if (info.downloadOnEnqueue) Status.QUEUED else Status.ADDED
+                if (existing != null) {
+                    downloadManager.cancel(existing.id)
+                    val stopped = fetchDatabaseManagerWrapper.get(existing.id) ?: continue
+                    if (stopped.status == Status.DOWNLOADING) {
+                        stopped.status = Status.QUEUED
+                        fetchDatabaseManagerWrapper.update(stopped)
+                    }
+                    previous.add(stopped)
+                    val hasStage = stopped.status != Status.COMPLETED && stopped.downloaded > 0 && stagedOutput(storageResolver, stopped).isFile
+                    if (info.enqueueAction == EnqueueAction.UPDATE_ACCORDINGLY && (fileExists || hasStage)) {
+                        inheritProgress(stopped, info, copiedProgress)
+                        if (stopped.status == Status.COMPLETED) info.status = Status.COMPLETED
+                    }
                 }
             }
-            EnqueueAction.DO_NOT_ENQUEUE_IF_EXISTING -> {
-                if (existingDownload != null) {
-                    throw FetchException(REQUEST_WITH_FILE_PATH_ALREADY_EXIST)
-                } else {
-                    false
+            fetchDatabaseManagerWrapper.storeEnqueued(previous, downloads)
+        } catch (failure: Exception) {
+            copiedProgress.forEach { it.delete() }
+            createdFiles.forEach {
+                try {
+                    storageResolver.deleteFile(it)
+                } catch (cleanup: Exception) {
+                    failure.addSuppressed(cleanup)
                 }
             }
-            EnqueueAction.REPLACE_EXISTING -> {
-                if (existingDownload != null) {
-                    deleteDownloads(listOf(existingDownload))
+            throw failure
+        }
+        val byFile = downloads.associateBy { it.file }
+        previous.forEach { old ->
+            val new = byFile.getValue(old.file)
+            if (old.id != new.id || new.enqueueAction == EnqueueAction.REPLACE_EXISTING || new.downloaded == 0L) {
+                try {
+                    fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(old)
+                } catch (e: Exception) {
+                    logger.e("Failed to clear old download progress", e)
                 }
-                deleteDownloads(listOf(downloadInfo))
-                return false
             }
-            EnqueueAction.INCREMENT_FILE_NAME -> {
-                val resolvedPath = getUniqueIncrementedFilePath(downloadInfo.file, reservedFiles)
-                downloadInfo.file = if (createFileOnEnqueue) {
-                    storageResolver.createFile(resolvedPath, true)
-                } else {
-                    resolvedPath
-                }
-                downloadInfo.id = getUniqueId(downloadInfo.url, downloadInfo.file)
-                false
+        }
+        return downloads
+    }
+
+    private fun inheritProgress(old: DownloadInfo, new: DownloadInfo, copied: MutableList<File>) {
+        if (old.url != new.url && old.status != Status.COMPLETED) {
+            // Strong validators apply to a resource. Signed query parameters may be renewed.
+            val before = Uri.parse(old.url)
+            val after = Uri.parse(new.url)
+            if (old.entityTag == null || before.scheme != after.scheme ||
+                    before.encodedAuthority != after.encodedAuthority || before.encodedPath != after.encodedPath) return
+        }
+        new.total = old.total
+        new.downloaded = old.downloaded
+        new.entityTag = old.entityTag
+        if (old.id != new.id && new.downloaded > 0 && old.status != Status.COMPLETED) {
+            val source = File(downloadManager.getDownloadFileTempDir(old))
+            val dest = File(downloadManager.getDownloadFileTempDir(new))
+            dest.mkdirs()
+            deleteAllInFolderForId(new.id, dest.path)
+            source.listFiles()?.filter { it.name.startsWith("${old.id}.") && it.extension == "data" }?.forEach {
+                val file = File(dest, "${new.id}." + it.name.substringAfter('.'))
+                copied.add(file)
+                it.copyTo(file)
             }
         }
     }
@@ -299,7 +270,7 @@ class FetchHandlerImpl(private val namespace: String,
 
     override fun freeze() {
         priorityListProcessor.pause()
-        downloadManager.cancelAll()
+        requeueInterruptedDownloads()
     }
 
     override fun unfreeze() {
@@ -435,17 +406,15 @@ class FetchHandlerImpl(private val namespace: String,
     }
 
     override fun resetAutoRetryAttempts(downloadId: Int, retryDownload: Boolean): Download? {
-        val download = fetchDatabaseManagerWrapper.get(downloadId)
-        if (download != null) {
-            cancelDownloadsIfDownloading(listOf(download))
-            if (retryDownload && canRetryDownload(download)) {
-                download.status = Status.QUEUED
-                download.error = defaultNoError
-            }
-            download.autoRetryAttempts = 0
-            fetchDatabaseManagerWrapper.update(download)
-            startPriorityQueueIfNotStarted()
+        downloadManager.cancel(downloadId)
+        val download = fetchDatabaseManagerWrapper.get(downloadId) ?: return null
+        if (download.status == Status.DOWNLOADING || (retryDownload && canRetryDownload(download))) {
+            download.status = Status.QUEUED
+            download.error = defaultNoError
         }
+        download.autoRetryAttempts = 0
+        fetchDatabaseManagerWrapper.update(download)
+        startPriorityQueueIfNotStarted()
         return download
     }
 
@@ -459,8 +428,11 @@ class FetchHandlerImpl(private val namespace: String,
             if (newRequest.file == oldDownloadInfo.file) {
                 val newDownloadInfo = newRequest.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
                 newDownloadInfo.namespace = namespace
-                newDownloadInfo.downloaded = oldDownloadInfo.downloaded
-                newDownloadInfo.total = oldDownloadInfo.total
+                if (newRequest.url == oldDownloadInfo.url) newDownloadInfo.id = oldDownloadInfo.id
+                if (newDownloadInfo.id != requestId && fetchDatabaseManagerWrapper.get(newDownloadInfo.id) != null) {
+                    throw FetchException(UNIQUE_ID_DATABASE)
+                }
+                val copied = mutableListOf<File>()
                 if (oldDownloadInfo.status == Status.DOWNLOADING) {
                     newDownloadInfo.status = Status.QUEUED
                     newDownloadInfo.error = defaultNoError
@@ -468,9 +440,21 @@ class FetchHandlerImpl(private val namespace: String,
                     newDownloadInfo.status = oldDownloadInfo.status
                     newDownloadInfo.error = oldDownloadInfo.error
                 }
-                fetchDatabaseManagerWrapper.delete(oldDownloadInfo)
+                try {
+                    if (hasDownloadBytes(storageResolver, oldDownloadInfo)) {
+                        inheritProgress(oldDownloadInfo, newDownloadInfo, copied)
+                    } else if (newDownloadInfo.status == Status.COMPLETED) {
+                        newDownloadInfo.status = if (newDownloadInfo.downloadOnEnqueue) Status.QUEUED else Status.ADDED
+                    }
+                    fetchDatabaseManagerWrapper.storeEnqueued(listOf(oldDownloadInfo), listOf(newDownloadInfo))
+                } catch (failure: Exception) {
+                    copied.forEach { it.delete() }
+                    throw failure
+                }
+                if (oldDownloadInfo.id != newDownloadInfo.id) {
+                    fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(oldDownloadInfo)
+                }
                 listenerCoordinator.mainListener.onDeleted(oldDownloadInfo)
-                fetchDatabaseManagerWrapper.insert(newDownloadInfo)
                 startPriorityQueueIfNotStarted()
                 return Pair(newDownloadInfo, true)
             } else {
@@ -517,6 +501,11 @@ class FetchHandlerImpl(private val namespace: String,
             downloadInfo = fetchDatabaseManagerWrapper.get(id)
         }
         return if (downloadInfo != null) {
+            if (downloadInfo.status == Status.DOWNLOADING) {
+                downloadInfo.status = Status.QUEUED
+                fetchDatabaseManagerWrapper.update(downloadInfo)
+                priorityListProcessor.sendBackOffResetSignal()
+            }
             val download = fetchDatabaseManagerWrapper.updateExtras(id, extras)
             download ?: throw FetchException(REQUEST_DOES_NOT_EXIST)
         } else {
@@ -568,7 +557,7 @@ class FetchHandlerImpl(private val namespace: String,
         val download = fetchDatabaseManagerWrapper.get(id)
         return if (download != null) {
             val fileTempDir = downloadManager.getDownloadFileTempDir(download)
-            val fileSliceInfo = getFileSliceInfo(getPreviousSliceCount(download.id, fileTempDir), download.total)
+            val fileSliceInfo = savedSliceLayout(download.id, fileTempDir, download.total) ?: FileSliceInfo(1, download.total)
             when {
                 download.total < 1 -> listOf()
                 fileSliceInfo.slicingCount < 2 -> {
@@ -674,52 +663,32 @@ class FetchHandlerImpl(private val namespace: String,
             listenerCoordinator.cancelOnGoingNotifications(fetchNotificationManager)
         }
         priorityListProcessor.stop()
+        requeueInterruptedDownloads()
         priorityListProcessor.close()
         downloadManager.close()
         FetchModulesBuilder.removeNamespaceInstanceReference(namespace)
     }
 
     override fun setGlobalNetworkType(networkType: NetworkType) {
-        val ids = downloadManager.getActiveDownloadsIds()
         priorityListProcessor.stop()
+        requeueInterruptedDownloads()
         priorityListProcessor.globalNetworkType = networkType
-        if (ids.isNotEmpty()) {
-            var downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
-            if (downloads.isNotEmpty()) {
-                cancelDownloadsIfDownloading(downloads)
-                downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
-                downloads.forEach {
-                    if (it.status == Status.DOWNLOADING) {
-                        it.status = Status.QUEUED
-                        it.error = defaultNoError
-                    }
-                }
-                fetchDatabaseManagerWrapper.update(downloads)
-            }
-        }
         priorityListProcessor.start()
     }
 
     override fun setDownloadConcurrentLimit(downloadConcurrentLimit: Int) {
-        val ids = downloadManager.getActiveDownloadsIds()
         priorityListProcessor.stop()
+        requeueInterruptedDownloads()
         downloadManager.concurrentLimit = downloadConcurrentLimit
         priorityListProcessor.downloadConcurrentLimit = downloadConcurrentLimit
-        if (ids.isNotEmpty()) {
-            var downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
-            if (downloads.isNotEmpty()) {
-                cancelDownloadsIfDownloading(downloads)
-                downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
-                downloads.forEach {
-                    if (it.status == Status.DOWNLOADING) {
-                        it.status = Status.QUEUED
-                        it.error = defaultNoError
-                    }
-                }
-                fetchDatabaseManagerWrapper.update(downloads)
-            }
-        }
         priorityListProcessor.start()
+    }
+
+    private fun requeueInterruptedDownloads() {
+        val stopped = fetchDatabaseManagerWrapper.getByStatus(Status.DOWNLOADING)
+                .filterNot { downloadManager.contains(it.id) }
+        stopped.forEach { it.status = Status.QUEUED }
+        if (stopped.isNotEmpty()) fetchDatabaseManagerWrapper.update(stopped)
     }
 
     override fun enableLogging(enabled: Boolean) {

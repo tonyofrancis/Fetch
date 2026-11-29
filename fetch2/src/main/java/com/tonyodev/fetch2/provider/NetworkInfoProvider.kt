@@ -17,7 +17,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 
-class NetworkInfoProvider(private val context: Context,
+class NetworkInfoProvider(internal val context: Context,
                           private val internetCheckUrl: String?) {
 
     private val lock = Any()

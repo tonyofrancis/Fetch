@@ -66,35 +66,51 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
             return downloadInfo
         }
 
+    private val destination by lazy { DownloadDestination(downloadInfo, storageResolver, networkInfoProvider.context) }
+
     override fun run() {
-        var outputResourceWrapper: OutputResourceWrapper? = null
         var input: BufferedInputStream? = null
         var response: Downloader.Response? = null
         try {
-            downloaded = initialDownload.downloaded
             total = initialDownload.total
+            // A previous attempt may have failed verification after receiving every byte.
+            downloaded = if (total > 0 && initialDownload.downloaded >= total) 0 else initialDownload.downloaded
             downloadInfo.downloaded = downloaded
             downloadInfo.total = total
             if (!interrupted && !terminated) {
-                val request = getRequest()
-                response = downloader.execute(request, interruptMonitor)
-                if (response != null) {
-                    setIsTotalUnknown(response)
+                val canResume = destination.open(hashCheckingEnabled, delegate)
+                val tempDir = storageResolver.getDirectoryForFileDownloaderTypeParallel(getRequestForDownload(downloadInfo))
+                val previous = savedSliceLayout(downloadInfo.id, tempDir, total)
+                if (previous != null) {
+                    // A parallel byte count includes disjoint slices. Only slice one is contiguous.
+                    downloaded = minOf(downloaded, previous.bytesPerFileSlice,
+                            getSavedDownloadedInfo(downloadInfo.id, 1, tempDir))
                 }
+                if (!canResume) downloaded = 0 else downloaded = minOf(downloaded, destination.length)
+                val request = getRequestForDownload(downloadInfo, rangeStart = downloaded)
+                response = downloader.execute(request, interruptMonitor)
                 val isResponseSuccessful = response?.isSuccessful ?: false
                 if (!interrupted && !terminated && response != null && isResponseSuccessful) {
                     responseSuccessful = true
-                    downloaded = if (response.code == HttpURLConnection.HTTP_PARTIAL) {
-                        initialDownload.downloaded
-                    } else {
-                        0L
+                    if (response.code != HttpURLConnection.HTTP_PARTIAL) {
+                        downloaded = 0L
                     }
-                    val hasContentRangeTotal = getContentRangeTotal(response.responseHeaders) != -1L
-                    total = if (response.code == HttpURLConnection.HTTP_PARTIAL && !hasContentRangeTotal && response.contentLength > -1L) {
-                        downloaded + response.contentLength
-                    } else {
-                        response.contentLength
+                    val tag = response.strongEntityTag()
+                    if (downloaded > 0 && downloadInfo.entityTag != null && tag != null && tag != downloadInfo.entityTag) {
+                        throw FetchException(RESPONSE_NOT_SUCCESSFUL)
                     }
+                    downloadInfo.entityTag = tag ?: downloadInfo.entityTag.takeIf { downloaded > 0 }
+                    val rangeTotal = getContentRangeTotal(response.responseHeaders)
+                    total = when {
+                        response.code != HttpURLConnection.HTTP_PARTIAL -> response.contentLength
+                        rangeTotal >= 0 -> rangeTotal
+                        initialDownload.total > 0 && (response.contentLength == initialDownload.total ||
+                                response.contentLength == initialDownload.total - downloaded) -> initialDownload.total
+                        getHeaderValue(response.responseHeaders, "Content-Length") != null && response.contentLength >= 0 ->
+                            downloaded + response.contentLength
+                        else -> response.contentLength // 3.4.1 custom downloaders report the full resource size.
+                    }
+                    totalUnknown = total < 0
                     val seekPosition = if (response.code == HttpURLConnection.HTTP_PARTIAL) {
                         logger.d("FileDownloader resuming Download $download")
                         downloaded
@@ -104,13 +120,8 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                     }
                     downloadInfo.downloaded = downloaded
                     downloadInfo.total = total
-                    if (!storageResolver.fileExists(request.file)) {
-                        storageResolver.createFile(request.file, initialDownload.enqueueAction == EnqueueAction.INCREMENT_FILE_NAME)
-                    }
-                    if (preAllocateFileOnCreation) {
-                        storageResolver.preAllocateFile(request.file, downloadInfo.total)
-                    }
-                    outputResourceWrapper = storageResolver.getRequestOutputResourceWrapper(request)
+                    if (preAllocateFileOnCreation && downloaded == 0L) destination.preAllocate(total)
+                    val outputResourceWrapper = destination.writer
                     outputResourceWrapper.setWriteOffset(seekPosition)
                     if (!interrupted && !terminated) {
                         val bufferSize = downloader.getRequestBufferSize(request)
@@ -127,6 +138,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                                     download = downloadInfo,
                                     downloadBlocks = listOf(downloadBlock),
                                     totalBlocks = totalDownloadBlocks)
+                            if (previous != null) clearSavedSlices(downloadInfo.id, tempDir)
                             delegate?.onDownloadBlockUpdated(downloadInfo, downloadBlock, totalDownloadBlocks)
                         }
                         writeToOutput(input, outputResourceWrapper, bufferSize)
@@ -155,8 +167,10 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                             downloadedBytesPerSecond = downloadInfo.downloadedBytesPerSecond)
                     throw FetchException(DOWNLOAD_INCOMPLETE)
                 }
-            } else if (isDownloadComplete() && response != null) {
+            } else if (!interrupted && !terminated && isDownloadComplete() && response != null) {
+                destination.finish(downloaded, delegate)
                 verifyDownloadCompletion(response)
+                if (!interrupted && !terminated) destination.discardStage()
             }
         } catch (e: Exception) {
             if (!interrupted && !terminated) {
@@ -209,7 +223,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 }
             }
             try {
-                outputResourceWrapper?.close()
+                destination.close()
             } catch (e: Exception) {
                 logger.e("FileDownloader", e)
             }
@@ -218,17 +232,11 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
     }
 
     private fun isDownloadComplete(): Boolean {
-        return ((downloaded > 0 && total > 0) || (responseSuccessful && total == 0L && downloaded == 0L) || totalUnknown) && (downloaded >= total)
-    }
-
-    private fun setIsTotalUnknown(response: Downloader.Response) {
-        if (response.isSuccessful && response.contentLength == -1L) {
-            totalUnknown = true
-        }
+        return responseSuccessful && (totalUnknown || downloaded == total)
     }
 
     private fun writeToOutput(input: BufferedInputStream,
-                              outputResourceWrapper: OutputResourceWrapper?,
+                              outputResourceWrapper: OutputResourceWrapper,
                               bufferSize: Int) {
         var reportingStopTime: Long
         var downloadSpeedStopTime: Long
@@ -238,7 +246,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
         var downloadSpeedStartTime = System.nanoTime()
         var read = input.read(buffer, 0, bufferSize)
         while (!interrupted && !terminated && read != -1) {
-            outputResourceWrapper?.write(buffer, 0, read)
+            outputResourceWrapper.write(buffer, 0, read)
             if (!terminated && !interrupted) {
                 downloaded += read
                 downloadInfo.downloaded = downloaded
@@ -285,7 +293,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 read = input.read(buffer, 0, bufferSize)
             }
         }
-        outputResourceWrapper?.flush()
+        outputResourceWrapper.flush()
     }
 
     private fun verifyDownloadCompletion(response: Downloader.Response) {
@@ -296,6 +304,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
             downloadBlock.downloadedBytes = downloaded
             downloadBlock.endByte = total
             if (hashCheckingEnabled) {
+                destination.prepareVerification(response.request)
                 if (downloader.verifyContentHash(response.request, response.hash)) {
                     if (!terminated && !interrupted) {
                         delegate?.saveDownloadProgress(downloadInfo)
@@ -313,6 +322,8 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                                 download = completedDownload)
                     }
                 } else {
+                    downloaded = 0
+                    downloadInfo.downloaded = 0
                     throw FetchException(INVALID_CONTENT_HASH)
                 }
             } else {
@@ -333,24 +344,6 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 }
             }
         }
-    }
-
-    private fun getRequest(): Downloader.ServerRequest {
-        val headers = initialDownload.headers.toMutableMap()
-        headers["Range"] = "bytes=$downloaded-"
-        return Downloader.ServerRequest(
-                id = initialDownload.id,
-                url = initialDownload.url,
-                headers = headers,
-                file = initialDownload.file,
-                fileUri = getFileUri(initialDownload.file),
-                tag = initialDownload.tag,
-                identifier = initialDownload.identifier,
-                requestMethod = GET_REQUEST_METHOD,
-                extras = initialDownload.extras,
-                redirected = false,
-                redirectUrl = "",
-                segment = 1)
     }
 
     private fun getAverageDownloadedBytesPerSecond(): Long {

@@ -41,6 +41,54 @@ class FetchDatabaseManagerWrapper(private val fetchDatabaseManager: FetchDatabas
         }
     }
 
+    /** Replace rows by file, including requests whose refreshed URL gives them a new primary key. */
+    internal fun storeEnqueued(previous: List<DownloadInfo>, downloads: List<DownloadInfo>) {
+        synchronized(lock) {
+            val previousIds = previous.mapTo(mutableSetOf()) { it.id }
+            val (updated, inserted) = downloads.partition { it.id in previousIds }
+            val updatedIds = updated.mapTo(mutableSetOf()) { it.id }
+            val replaced = previous.filter { it.id !in updatedIds }
+            val write = {
+                if (replaced.isNotEmpty()) fetchDatabaseManager.delete(replaced)
+                if (updated.isNotEmpty()) fetchDatabaseManager.update(updated)
+                if (inserted.isNotEmpty()) {
+                    val results = fetchDatabaseManager.insert(inserted)
+                    check(results.size == inserted.size && results.all { it.second }) { "Batch insert failed" }
+                }
+            }
+            if (fetchDatabaseManager is FetchDatabaseManagerImpl) {
+                fetchDatabaseManager.runInTransaction(write)
+            } else {
+                // Older custom database managers expose only CRUD operations.
+                try {
+                    write()
+                } catch (failure: Exception) {
+                    try {
+                        val added = inserted.filter { fetchDatabaseManager.get(it.id)?.file == it.file }
+                        if (added.isNotEmpty()) fetchDatabaseManager.delete(added)
+                        val (missing, present) = previous.partition { fetchDatabaseManager.get(it.id) == null }
+                        if (present.isNotEmpty()) fetchDatabaseManager.update(present)
+                        if (missing.isNotEmpty()) fetchDatabaseManager.insert(missing)
+                    } catch (rollback: Exception) {
+                        failure.addSuppressed(rollback)
+                    }
+                    throw failure
+                }
+            }
+        }
+    }
+
+    internal fun claimDestination(info: DownloadInfo, path: String) {
+        synchronized(lock) {
+            val owner = fetchDatabaseManager.getByFile(path)
+            check(owner == null || owner.id == info.id) { "Destination is already in use" }
+            val row = checkNotNull(fetchDatabaseManager.get(info.id))
+            row.file = path
+            fetchDatabaseManager.update(row)
+            info.file = path
+        }
+    }
+
     override fun delete(downloadInfo: DownloadInfo) {
         synchronized(lock) {
             fetchDatabaseManager.delete(downloadInfo)

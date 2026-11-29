@@ -273,12 +273,34 @@ fun getFileMd5String(file: String): String? {
     return md5
 }
 
+fun verifyFileMd5(request: Downloader.ServerRequest, expectedHash: String): Boolean {
+    val reader = request.verificationInput
+    if (reader != null && expectedHash.isNotEmpty()) {
+        val md = MessageDigest.getInstance("MD5")
+        reader().use { stream ->
+            val buffer = ByteArray(kotlin.io.DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val size = stream.read(buffer)
+                if (size < 0) break
+                md.update(buffer, 0, size)
+            }
+        }
+        return matchesMd5Digest(md.digest(), expectedHash)
+    }
+    val context = request.verificationContext
+    return if (context != null && request.file.startsWith("content://")) {
+        verifyFileMd5(request.file, expectedHash, context)
+    } else {
+        verifyFileMd5(request.file, expectedHash)
+    }
+}
+
 fun verifyFileMd5(file: String, expectedHash: String): Boolean {
     if (expectedHash.isEmpty()) {
         return true
     }
     if (file.startsWith("content://")) {
-        return true
+        return false
     }
     val digest = getFileMd5Bytes(file) ?: return false
     return matchesMd5Digest(digest, expectedHash)

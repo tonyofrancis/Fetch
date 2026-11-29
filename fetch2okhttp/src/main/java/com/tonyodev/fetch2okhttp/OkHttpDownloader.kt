@@ -1,12 +1,10 @@
 package com.tonyodev.fetch2okhttp
 
-import android.util.Log
 import com.tonyodev.fetch2core.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 
@@ -55,22 +53,6 @@ open class OkHttpDownloader @JvmOverloads constructor(
         return okHttpRequestBuilder.build()
     }
 
-    private fun getRedirectedServerRequest(oldRequest: Downloader.ServerRequest, redirectUrl: String): Downloader.ServerRequest {
-        return Downloader.ServerRequest(
-                id = oldRequest.id,
-                url = oldRequest.url,
-                headers = oldRequest.headers,
-                file = oldRequest.file,
-                fileUri = oldRequest.fileUri,
-                tag = oldRequest.tag,
-                identifier = oldRequest.identifier,
-                requestMethod = oldRequest.requestMethod,
-                extras = oldRequest.extras,
-                redirected = true,
-                redirectUrl = redirectUrl,
-                segment = oldRequest.segment)
-    }
-
     override fun execute(request: Downloader.ServerRequest, interruptMonitor: InterruptMonitor): Downloader.Response? {
         var okHttpRequest = onPreClientExecute(client, request)
         if (okHttpRequest.header("Referer") == null) {
@@ -79,34 +61,10 @@ open class OkHttpDownloader @JvmOverloads constructor(
                     .addHeader("Referer", referer)
                     .build()
         }
-        var okHttpResponse = client.newCall(okHttpRequest).execute()
+        val okHttpResponse = client.newCall(okHttpRequest).execute()
         try {
-            var responseHeaders = okHttpResponse.headers.toMultimap()
-            var code = okHttpResponse.code
-            if (client.followRedirects
-                    && (code == HttpURLConnection.HTTP_MOVED_TEMP
-                            || code == HttpURLConnection.HTTP_MOVED_PERM
-                            || code == HttpURLConnection.HTTP_SEE_OTHER)
-                    && getHeaderValue(responseHeaders, "Location") != null) {
-                val location = getHeaderValue(responseHeaders, "Location") ?: ""
-                val resolvedUrl = okHttpRequest.url.resolve(location)?.toString() ?: location
-                okHttpRequest = onPreClientExecute(client, getRedirectedServerRequest(request, resolvedUrl))
-                if (okHttpRequest.header("Referer") == null) {
-                    val referer = getRefererFromUrl(request.url)
-                    okHttpRequest = okHttpRequest.newBuilder()
-                            .addHeader("Referer", referer)
-                            .build()
-                }
-                try {
-                    okHttpResponse.close()
-                } catch (e: Exception) {
-                    Log.d("OkHttpDownloader", "Failed closing redirect response: ${e.message}")
-                }
-                okHttpResponse = client.newCall(okHttpRequest).execute()
-                responseHeaders = okHttpResponse.headers.toMultimap()
-                code = okHttpResponse.code
-            }
-
+            val responseHeaders = okHttpResponse.headers.toMultimap()
+            val code = okHttpResponse.code
             val success = okHttpResponse.isSuccessful
             val contentLength = getContentLengthFromHeader(responseHeaders, -1L)
             val byteStream: InputStream? = okHttpResponse.body?.byteStream()
@@ -187,7 +145,7 @@ open class OkHttpDownloader @JvmOverloads constructor(
     }
 
     override fun verifyContentHash(request: Downloader.ServerRequest, hash: String): Boolean {
-        return verifyFileMd5(request.file, hash)
+        return verifyFileMd5(request, hash)
     }
 
     override fun onServerResponse(request: Downloader.ServerRequest, response: Downloader.Response) {

@@ -20,6 +20,9 @@ import java.util.*
             (Index(value = [DownloadDatabase.COLUMN_GROUP, DownloadDatabase.COLUMN_STATUS], unique = false))])
 open class DownloadInfo : Download {
 
+    @ColumnInfo(name = "_etag")
+    var entityTag: String? = null
+
     @PrimaryKey
     @ColumnInfo(name = DownloadDatabase.COLUMN_ID, typeAffinity = ColumnInfo.INTEGER)
     override var id: Int = 0

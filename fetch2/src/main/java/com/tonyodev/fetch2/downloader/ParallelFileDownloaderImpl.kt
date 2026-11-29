@@ -24,7 +24,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                                  private val logger: Logger,
                                  private val networkInfoProvider: NetworkInfoProvider,
                                  private val retryOnNetworkGain: Boolean,
-                                 private val fileTempDir: String,
+                                 private var fileTempDir: String,
                                  private val hashCheckingEnabled: Boolean,
                                  private val storageResolver: StorageResolver,
                                  private val preAllocateFileOnCreation: Boolean) : FileDownloader {
@@ -95,6 +95,9 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
 
     private var totalDownloadBlocks = 0
 
+    private val destination by lazy { DownloadDestination(downloadInfo, storageResolver, networkInfoProvider.context) }
+    private var canResume = false
+
     override fun run() {
         var openingResponse: Downloader.Response? = null
         var openingResponseClosed = false
@@ -103,10 +106,14 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             total = initialDownload.total
             downloadInfo.downloaded = downloaded
             downloadInfo.total = total
-            val openingRequest = if (downloader.getHeadRequestMethodSupported(getRequestForDownload(initialDownload))) {
-                getRequestForDownload(initialDownload, HEAD_REQUEST_METHOD)
+            canResume = destination.open(hashCheckingEnabled, delegate) && downloaded > 0
+            if (initialDownload.file != downloadInfo.file) {
+                fileTempDir = storageResolver.getDirectoryForFileDownloaderTypeParallel(getRequestForDownload(downloadInfo))
+            }
+            val openingRequest = if (downloader.getHeadRequestMethodSupported(getRequestForDownload(downloadInfo))) {
+                getRequestForDownload(downloadInfo, HEAD_REQUEST_METHOD)
             } else {
-                getRequestForDownload(initialDownload)
+                getRequestForDownload(downloadInfo)
             }
             openingResponse = downloader.execute(openingRequest, interruptMonitor)
             if (openingResponse != null) {
@@ -114,6 +121,9 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             }
             if (!interrupted && !terminated && openingResponse?.isSuccessful == true) {
                 responseSuccessful = true
+                val tag = openingResponse.strongEntityTag()
+                if (downloadInfo.entityTag != null && tag != downloadInfo.entityTag) canResume = false
+                downloadInfo.entityTag = tag
                 total = openingResponse.contentLength
                 if (totalUnknown || total > 0) {
                     downloaded = 0
@@ -171,9 +181,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     } catch (e: Exception) {
                         logger.e("FileDownloader", e)
                     }
-                    if (!storageResolver.fileExists(openingRequest.file)) {
-                        storageResolver.createFile(openingRequest.file, initialDownload.enqueueAction == EnqueueAction.INCREMENT_FILE_NAME)
-                    }
+                    outputResourceWrapper = destination.writer
                     if (!interrupted && !terminated) {
                         downloadInfo.etaInMilliSeconds = -1
                         downloadInfo.downloadedBytesPerSecond = -1
@@ -219,10 +227,9 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     downloadInfo.downloaded = downloaded
                     downloadInfo.total = total
                 }
-                if (!terminated && !interrupted) {
-                    delegate?.saveDownloadProgress(downloadInfo)
-                }
+                destination.finish(downloaded, delegate)
                 if (hashCheckingEnabled) {
+                    openingResponse?.request?.let { destination.prepareVerification(it) }
                     if (openingResponse != null && downloader.verifyContentHash(openingResponse.request, openingResponse.hash)) {
                         deleteAllInFolderForId(downloadInfo.id, fileTempDir)
                         if (!interrupted && !terminated) {
@@ -240,6 +247,8 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                         }
                     } else {
                         deleteAllInFolderForId(downloadInfo.id, fileTempDir)
+                        downloaded = 0
+                        downloadInfo.downloaded = 0
                         throw FetchException(INVALID_CONTENT_HASH)
                     }
                 } else {
@@ -304,7 +313,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             }
             try {
                 synchronized(lock) {
-                    outputResourceWrapper?.close()
+                    destination.close()
                 }
             } catch (e: Exception) {
                 logger.e("FileDownloader", e)
@@ -320,16 +329,33 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
     }
 
     private fun getFileSliceList(acceptsRanges: Boolean, request: Downloader.ServerRequest): List<FileSlice> {
-        if (!storageResolver.fileExists(downloadInfo.file)) {
-            deleteAllInFolderForId(downloadInfo.id, fileTempDir)
-        }
-        val previousSliceSize = getPreviousSliceCount(downloadInfo.id, fileTempDir)
+        val previous = if (canResume && initialDownload.total == total) {
+            savedSliceLayout(downloadInfo.id, fileTempDir, total)
+        } else null
         return if (acceptsRanges && !totalUnknown) {
-            val fileSliceInfo = getChuckInfo(request)
-            if (previousSliceSize != fileSliceInfo.slicingCount) {
-                deleteAllInFolderForId(downloadInfo.id, fileTempDir)
+            var fileSliceInfo = previous ?: getChuckInfo(request)
+            if (previous == null) clearSavedSlices(downloadInfo.id, fileTempDir)
+            // Count-only records also exist from versions using Double. Save only the
+            // intersection of the two possible prefixes, before recording the new layout.
+            val meta = File(getMetaFilePath(downloadInfo.id, fileTempDir))
+            if (previous != null && meta.length() == 8L) {
+                val modern = getFileSliceInfo(previous.slicingCount, total)
+                val width = maxOf(previous.bytesPerFileSlice, modern.bytesPerFileSlice)
+                val difference = kotlin.math.abs(previous.bytesPerFileSlice - modern.bytesPerFileSlice)
+                if (difference != 0L) {
+                    fileSliceInfo = FileSliceInfo(previous.slicingCount, width)
+                    for (position in 1..previous.slicingCount) {
+                        val progress = File(getDownloadedInfoFilePath(downloadInfo.id, position, fileTempDir))
+                        if (!progress.exists()) continue
+                        val saved = getSavedDownloadedInfo(downloadInfo.id, position, fileTempDir)
+                        val shared = (saved - difference * (position - 1)).coerceAtLeast(0L)
+                        RandomAccessFile(progress, "rw").use {
+                            it.writeLong(if (position == previous.slicingCount) shared else minOf(shared, width - difference * position))
+                        }
+                    }
+                }
             }
-            saveCurrentSliceCount(downloadInfo.id, fileSliceInfo.slicingCount, fileTempDir)
+            saveSliceLayout(downloadInfo.id, fileTempDir, total, fileSliceInfo)
             var counterBytes = 0L
             val fileSlices = mutableListOf<FileSlice>()
             for (position in 1..fileSliceInfo.slicingCount) {
@@ -346,7 +372,8 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                             position = position,
                             startBytes = startBytes,
                             endBytes = endBytes,
-                            downloaded = getSavedDownloadedInfo(downloadInfo.id, position, fileTempDir)
+                            downloaded = getSavedDownloadedInfo(downloadInfo.id, position, fileTempDir).coerceIn(0L,
+                                    minOf(endBytes - startBytes, (destination.length - startBytes).coerceAtLeast(0L)))
                     )
                     downloaded += fileSlice.downloaded
                     fileSlices.add(fileSlice)
@@ -356,7 +383,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             }
             fileSlices
         } else {
-            deleteAllInFolderForId(downloadInfo.id, fileTempDir)
+            clearSavedSlices(downloadInfo.id, fileTempDir)
             saveCurrentSliceCount(downloadInfo.id, 1, fileTempDir)
             val fileSlice = FileSlice(
                     id = downloadInfo.id,
@@ -438,13 +465,8 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
     private fun downloadSliceFiles(request: Downloader.ServerRequest, fileSlicesDownloadsList: List<FileSlice>) {
         actionsCounter = 0
         actionsTotal = fileSlicesDownloadsList.size
-        if (!storageResolver.fileExists(request.file)) {
-            storageResolver.createFile(request.file, initialDownload.enqueueAction == EnqueueAction.INCREMENT_FILE_NAME)
-        }
-        if (preAllocateFileOnCreation) {
-            storageResolver.preAllocateFile(request.file, downloadInfo.total)
-        }
-        outputResourceWrapper = storageResolver.getRequestOutputResourceWrapper(request)
+        if (preAllocateFileOnCreation && downloaded == 0L) destination.preAllocate(downloadInfo.total)
+        outputResourceWrapper = destination.writer
         outputResourceWrapper?.setWriteOffset(0)
         for (fileSlice in fileSlicesDownloadsList) {
             if (!interrupted && !terminated) {
@@ -469,6 +491,10 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                         saveRandomAccessFile = RandomAccessFile(file, "rw")
                         downloadResponse = downloader.execute(downloadRequest, interruptMonitor)
                         if (!terminated && !interrupted && downloadResponse?.isSuccessful == true) {
+                            val tag = downloadResponse.strongEntityTag()
+                            if (tag != null && downloadInfo.entityTag != null && tag != downloadInfo.entityTag) {
+                                throw FetchException(RESPONSE_NOT_SUCCESSFUL)
+                            }
                             val requestedOffset = fileSlice.startBytes + fileSlice.downloaded
                             if (requestedOffset > 0L && downloadResponse.code != HttpURLConnection.HTTP_PARTIAL) {
                                 if (fileSlices.size == 1 && fileSlice.startBytes == 0L) {
@@ -570,7 +596,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
     }
 
     private fun isDownloadComplete(): Boolean {
-        return ((downloaded > 0 && total > 0) || (responseSuccessful && total == 0L && downloaded == 0L) || totalUnknown) && (downloaded >= total)
+        return responseSuccessful && (totalUnknown || downloaded == total)
     }
 
     private fun setIsTotalUnknown(response: Downloader.Response) {

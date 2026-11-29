@@ -24,6 +24,8 @@ class FileDownloaderDelegate(private val downloadInfoUpdater: DownloadInfoUpdate
             }
         }
 
+    internal fun claimDestination(info: DownloadInfo, path: String) = downloadInfoUpdater.claimDestination(info, path)
+
     override fun onStarted(download: Download, downloadBlocks: List<DownloadBlock>, totalBlocks: Int) {
         val shouldNotify = synchronized(lock) {
             if (!interrupted) {

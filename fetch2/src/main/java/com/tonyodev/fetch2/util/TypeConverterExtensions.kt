@@ -30,6 +30,7 @@ fun Request.toDownloadInfo(downloadInfo: DownloadInfo): DownloadInfo {
 fun Download.toDownloadInfo(downloadInfo: DownloadInfo): DownloadInfo {
     downloadInfo.id = id
     downloadInfo.namespace = namespace
+    downloadInfo.entityTag = (this as? DownloadInfo)?.entityTag
     downloadInfo.url = url
     downloadInfo.file = file
     downloadInfo.group = group

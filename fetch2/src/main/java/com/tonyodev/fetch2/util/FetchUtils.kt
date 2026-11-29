@@ -3,6 +3,7 @@
 package com.tonyodev.fetch2.util
 
 import android.os.Looper
+import com.tonyodev.fetch2.database.DownloadInfo
 import com.tonyodev.fetch2.Download
 import com.tonyodev.fetch2.Request
 import com.tonyodev.fetch2.Status
@@ -10,6 +11,7 @@ import com.tonyodev.fetch2.exception.FetchException
 import com.tonyodev.fetch2.fetch.FetchHandler
 import com.tonyodev.fetch2core.*
 import com.tonyodev.fetch2core.server.FileRequest
+import java.io.RandomAccessFile
 import java.io.File
 import kotlin.math.ceil
 
@@ -60,7 +62,12 @@ fun getRequestForDownload(download: Download,
     val start = if (rangeStart == -1L) 0 else rangeStart
     val end = if (rangeEnd == -1L) "" else rangeEnd.toString()
     val headers = download.headers.toMutableMap()
+    headers.keys.removeAll { it.equals("Range", true) }
     headers["Range"] = "bytes=$start-$end"
+    (download as? DownloadInfo)?.entityTag?.let { tag ->
+        headers.keys.removeAll { it.equals("If-Range", true) }
+        headers["If-Range"] = tag
+    }
     return Downloader.ServerRequest(
             id = download.id,
             url = download.url,
@@ -75,6 +82,9 @@ fun getRequestForDownload(download: Download,
             redirectUrl = "",
             segment = segment)
 }
+
+internal fun Downloader.Response.strongEntityTag(): String? =
+        getHeaderValue(responseHeaders, "ETag")?.takeIf { it.length >= 2 && it.first() == '"' && it.last() == '"' }
 
 fun getServerRequestFromRequest(request: Request): Downloader.ServerRequest {
     return Downloader.ServerRequest(
@@ -123,6 +133,36 @@ fun getPreviousSliceCount(id: Int, fileTempDir: String): Int {
     return sliceCount
 }
 
+/** 3.4.1 saved only the count and used Float arithmetic for its boundaries. */
+internal fun savedSliceLayout(id: Int, dir: String, total: Long): FileSliceInfo? {
+    val file = File(getMetaFilePath(id, dir))
+    if (!file.isFile || total <= 0) return null
+    return try {
+        RandomAccessFile(file, "r").use {
+            val count = it.readLong()
+            if (count !in 1..Int.MAX_VALUE.toLong()) return null
+            val width = if (it.length() == 8L) {
+                ceil(total.toFloat() / count.toFloat()).toLong()
+            } else {
+                val savedWidth = it.readLong()
+                if (it.readLong() != total) return null
+                savedWidth
+            }
+            if (width <= 0) null else FileSliceInfo(count.toInt(), width)
+        }
+    } catch (_: java.io.IOException) {
+        null
+    }
+}
+
+internal fun saveSliceLayout(id: Int, dir: String, total: Long, layout: FileSliceInfo) {
+    RandomAccessFile(getFile(getMetaFilePath(id, dir)), "rw").use {
+        it.writeLong(layout.slicingCount.toLong())
+        it.writeLong(layout.bytesPerFileSlice)
+        it.writeLong(total)
+    }
+}
+
 fun getMetaFilePath(id: Int, fileTempDir: String): String {
     return "$fileTempDir/$id.meta.data"
 }
@@ -137,6 +177,21 @@ fun saveCurrentSliceCount(id: Int, sliceCount: Int, fileTempDir: String) {
 
 fun getDownloadedInfoFilePath(id: Int, position: Int, fileTempDir: String): String {
     return "$fileTempDir/$id.$position.data"
+}
+
+internal fun stagedOutput(resolver: StorageResolver, download: Download): File =
+        File(resolver.getDirectoryForFileDownloaderTypeParallel(getRequestForDownload(download)), "${download.id}.output.data")
+
+internal fun hasDownloadBytes(resolver: StorageResolver, download: Download): Boolean =
+        resolver.fileExists(download.file) || download.downloaded > 0 && stagedOutput(resolver, download).isFile
+
+internal fun clearSavedSlices(id: Int, dir: String) {
+    File(dir).listFiles()?.forEach { file ->
+        val part = file.name.removePrefix("$id.").removeSuffix(".data")
+        if (file.name == "$id.$part.data" && (part == "meta" || part.toIntOrNull() != null)) {
+            if (!file.delete()) throw java.io.IOException("Cannot reset slice progress")
+        }
+    }
 }
 
 fun deleteAllInFolderForId(id: Int, fileTempDir: String) {
@@ -192,30 +247,23 @@ fun getFileSliceInfo(fileSliceSize: Int, totalBytes: Long): FileSliceInfo {
     }
 }
 
-fun awaitFinishOrTimeout(allowTimeInMilliseconds: Long, fetchHandler: FetchHandler) {
+@JvmOverloads
+fun awaitFinishOrTimeout(allowTimeInMilliseconds: Long, fetchHandler: FetchHandler, handler: HandlerWrapper? = null) {
     if (Thread.currentThread() == Looper.getMainLooper().thread) {
         throw FetchException(AWAIT_CALL_ON_UI_THREAD)
     }
-    var hasAllowedTimeExpired = false
-    val indefinite = allowTimeInMilliseconds <= 0L
-    val sleepTime = when {
-        indefinite -> 1000L
-        allowTimeInMilliseconds < 1000L -> allowTimeInMilliseconds
-        else -> 1000L
-    }
-    val timeStarted = System.currentTimeMillis()
-    var pendingCount = fetchHandler.getPendingCount()
-    while (pendingCount > 0 && (indefinite || !hasAllowedTimeExpired)) {
-        try {
-            Thread.sleep(sleepTime)
-        } catch (_: Exception) {
-
+    val start = android.os.SystemClock.elapsedRealtime()
+    try {
+        if (handler != null && !handler.awaitPendingPosts(allowTimeInMilliseconds)) return
+        while (fetchHandler.getPendingCount() > 0) {
+            val interval = if (allowTimeInMilliseconds <= 0) 1000L else {
+                val remaining = allowTimeInMilliseconds - (android.os.SystemClock.elapsedRealtime() - start)
+                if (remaining <= 0) return
+                minOf(remaining, 1000L)
+            }
+            Thread.sleep(interval)
         }
-        hasAllowedTimeExpired = if (indefinite) {
-            false
-        } else {
-            hasAllowedTimeExpired(timeStarted, System.currentTimeMillis(), allowTimeInMilliseconds)
-        }
-        pendingCount = fetchHandler.getPendingCount()
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
     }
 }

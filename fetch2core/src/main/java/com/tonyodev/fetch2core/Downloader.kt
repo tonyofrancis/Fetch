@@ -178,7 +178,11 @@ interface Downloader<T, R> : Closeable {
              * If the request will be downloaded using the parallel download and the file slice count is greater the 1. This field will indicate
              * the request segment/part.
              * */
-            val segment: Int)
+            val segment: Int) {
+        /** Application context used to read content URIs during checksum verification. */
+        var verificationInput: (() -> java.io.InputStream)? = null
+        var verificationContext: android.content.Context? = null
+    }
 
     /**
      * A class that contains the server response information used by Fetch

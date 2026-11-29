@@ -28,6 +28,7 @@ fun getOutputResourceWrapper(fileOutputStream: FileOutputStream,
 
         private val fileOutputStream = fileOutputStream
         private val parcelFileDescriptor = parcelFileDescriptor
+        override val length get() = fileOutputStream.channel.size()
 
         init {
             this.fileOutputStream.channel.position(0)
@@ -39,6 +40,12 @@ fun getOutputResourceWrapper(fileOutputStream: FileOutputStream,
 
         override fun setWriteOffset(offset: Long) {
             this.fileOutputStream.channel.position(offset)
+        }
+
+        override val supportsTruncation = true
+
+        override fun truncate(length: Long) {
+            fileOutputStream.channel.truncate(length)
         }
 
         override fun flush() {
@@ -67,18 +74,36 @@ fun getOutputResourceWrapper(filePath: String, contentResolver: ContentResolver)
     }
 }
 
-private fun openWriteParcelFileDescriptor(fileUri: Uri, contentResolver: ContentResolver): ParcelFileDescriptor? {
-    return try {
-        contentResolver.openFileDescriptor(fileUri, "rw")
-    } catch (_: Exception) {
-        contentResolver.openFileDescriptor(fileUri, "w")
+// Some providers grant only "w", which may truncate on open. Delay that open until
+// Fetch can publish the entire completed document in one pass.
+private class WriteOnlyDocument(val uri: Uri, val resolver: ContentResolver) : OutputResourceWrapper() {
+    private var output: OutputResourceWrapper? = null
+    private fun writer(): OutputResourceWrapper = output ?: run {
+        val descriptor = resolver.openFileDescriptor(uri, "w") ?: throw FileNotFoundException(uri.toString())
+        getOutputResourceWrapper(descriptor).also { output = it }
     }
+
+    override val preservesExistingBytes = false
+    override val supportsTruncation = true
+    override fun setWriteOffset(offset: Long) = writer().setWriteOffset(offset)
+    override fun write(byteArray: ByteArray, offSet: Int, length: Int) = writer().write(byteArray, offSet, length)
+    override fun truncate(length: Long) = writer().truncate(length)
+    override fun flush() = writer().flush()
+    override fun close() { output?.close() }
 }
 
 fun getOutputResourceWrapper(fileUri: Uri, contentResolver: ContentResolver): OutputResourceWrapper {
     return when (fileUri.scheme) {
         "content" -> {
-            val parcelFileDescriptor = openWriteParcelFileDescriptor(fileUri, contentResolver)
+            val parcelFileDescriptor = try {
+                contentResolver.openFileDescriptor(fileUri, "rw")
+            } catch (_: FileNotFoundException) {
+                return WriteOnlyDocument(fileUri, contentResolver)
+            } catch (_: SecurityException) {
+                return WriteOnlyDocument(fileUri, contentResolver)
+            } catch (_: IllegalArgumentException) {
+                return WriteOnlyDocument(fileUri, contentResolver)
+            }
             if (parcelFileDescriptor == null) {
                 throw FileNotFoundException("$fileUri $FILE_NOT_FOUND")
             } else {
@@ -91,7 +116,7 @@ fun getOutputResourceWrapper(fileUri: Uri, contentResolver: ContentResolver): Ou
             if (file != null && file.exists() && file.canWrite()) {
                 getOutputResourceWrapper(file)
             } else {
-                val parcelFileDescriptor = openWriteParcelFileDescriptor(fileUri, contentResolver)
+                val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "rw")
                 if (parcelFileDescriptor == null) {
                     throw FileNotFoundException("$fileUri $FILE_NOT_FOUND")
                 } else {
@@ -121,6 +146,7 @@ fun getOutputResourceWrapper(randomAccessFile: RandomAccessFile): OutputResource
     return object : OutputResourceWrapper() {
 
         private val randomAccessFile = randomAccessFile
+        override val length get() = randomAccessFile.length()
 
         init {
             this.randomAccessFile.seek(0)
@@ -132,6 +158,12 @@ fun getOutputResourceWrapper(randomAccessFile: RandomAccessFile): OutputResource
 
         override fun setWriteOffset(offset: Long) {
             this.randomAccessFile.seek(offset)
+        }
+
+        override val supportsTruncation = true
+
+        override fun truncate(length: Long) {
+            if (randomAccessFile.length() > length) randomAccessFile.setLength(length)
         }
 
         override fun flush() {
@@ -200,16 +232,12 @@ fun createFileAtPath(filePath: String, increment: Boolean, context: Context): St
         val uri = Uri.parse(filePath)
         when (uri.scheme) {
             "file" -> {
-                createLocalFile(uri.path ?: filePath, increment)
+                val path = createLocalFile(uri.path ?: filePath, increment)
+                if (path == uri.path) filePath else Uri.fromFile(File(path)).toString()
             }
             "content" -> {
-                val parcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "w")
-                if (parcelFileDescriptor == null) {
-                    throw IOException(FNC)
-                } else {
-                    parcelFileDescriptor.close()
-                    filePath
-                }
+                // The URI already identifies a provider-owned document.
+                filePath
             }
             else -> throw IOException(FNC)
         }
@@ -235,7 +263,7 @@ fun allocateFile(filePath: String, contentLength: Long, context: Context) {
                 allocateFile(File(uri.path ?: filePath), contentLength)
             }
             "content" -> {
-                val parcelFileDescriptor = openWriteParcelFileDescriptor(uri, context.contentResolver)
+                val parcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "rw")
                 if (parcelFileDescriptor == null) {
                     throw IOException(FILE_ALLOCATION_ERROR)
                 } else {

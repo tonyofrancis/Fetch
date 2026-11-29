@@ -11,6 +11,7 @@ import com.tonyodev.fetch2.Status
 import com.tonyodev.fetch2.database.migration.Migration
 import com.tonyodev.fetch2.exception.FetchException
 import com.tonyodev.fetch2.fetch.LiveSettings
+import com.tonyodev.fetch2.util.hasDownloadBytes
 import com.tonyodev.fetch2.util.defaultNoError
 import com.tonyodev.fetch2core.DefaultStorageResolver
 import com.tonyodev.fetch2core.Extras
@@ -58,6 +59,8 @@ class FetchDatabaseManagerImpl(context: Context,
         requestDatabase = builder.build()
         database = requestDatabase.openHelper.writableDatabase
     }
+
+    internal fun runInTransaction(action: () -> Unit) = requestDatabase.runInTransaction(Runnable(action))
 
     override fun insert(downloadInfo: DownloadInfo): Pair<DownloadInfo, Boolean> {
         throwExceptionIfClosed()
@@ -308,7 +311,7 @@ class FetchDatabaseManagerImpl(context: Context,
     private fun onPaused(downloadInfo: DownloadInfo) {
         if (downloadInfo.downloaded > 0) {
             if (fileExistChecksEnabled) {
-                if (!defaultStorageResolver.fileExists(downloadInfo.file)) {
+                if (!hasDownloadBytes(defaultStorageResolver, downloadInfo)) {
                     downloadInfo.downloaded = 0
                     downloadInfo.total = -1L
                     downloadInfo.error = defaultNoError
@@ -321,12 +324,8 @@ class FetchDatabaseManagerImpl(context: Context,
 
     private fun onDownloading(downloadInfo: DownloadInfo, firstEntry: Boolean) {
         if (firstEntry) {
-            val status = if (downloadInfo.downloaded > 0 && downloadInfo.total > 0 && downloadInfo.downloaded >= downloadInfo.total) {
-                Status.COMPLETED
-            } else {
-                Status.QUEUED
-            }
-            downloadInfo.status = status
+            // A full byte count can precede the final flush and checksum verification.
+            downloadInfo.status = Status.QUEUED
             downloadInfo.error = defaultNoError
             updatedDownloadsList.add(downloadInfo)
         }
@@ -353,11 +352,7 @@ class FetchDatabaseManagerImpl(context: Context,
             return
         }
         closed = true
-        try {
-            database.close()
-        } catch (_: Exception) {
-
-        }
+        // Room coordinates closing the connection with its background invalidation work.
         try {
             requestDatabase.close()
         } catch (_: Exception) {

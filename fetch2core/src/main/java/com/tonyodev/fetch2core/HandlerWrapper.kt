@@ -3,12 +3,15 @@ package com.tonyodev.fetch2core
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class HandlerWrapper(val namespace: String,
                      backgroundHandler: Handler? = null) {
 
     private val lock = Any()
     private var closed = false
+    private val queueBarriers = mutableSetOf<CountDownLatch>()
     private var usageCounter = 0
     private val isCustomBackgroundHandler = backgroundHandler != null
     private val handler = backgroundHandler ?: run {
@@ -31,6 +34,27 @@ class HandlerWrapper(val namespace: String,
             if (!closed) {
                 handler.postDelayed(runnable, delayMillis)
             }
+        }
+    }
+
+    /** Wait until work already submitted to this handler has run, or the handler closes. */
+    fun awaitPendingPosts(timeoutMillis: Long): Boolean {
+        check(Looper.myLooper() != handler.looper) { "Cannot wait on the Fetch queue thread" }
+        val barrier = CountDownLatch(1)
+        synchronized(lock) {
+            if (closed || !handler.post { barrier.countDown() }) return false
+            queueBarriers.add(barrier)
+        }
+        return try {
+            val reached = if (timeoutMillis <= 0) {
+                barrier.await()
+                true
+            } else {
+                barrier.await(timeoutMillis, TimeUnit.MILLISECONDS)
+            }
+            reached && synchronized(lock) { !closed }
+        } finally {
+            synchronized(lock) { queueBarriers.remove(barrier) }
         }
     }
 
@@ -114,6 +138,8 @@ class HandlerWrapper(val namespace: String,
         synchronized(lock) {
             if (!closed) {
                 closed = true
+                queueBarriers.forEach { it.countDown() }
+                queueBarriers.clear()
                 if (!isCustomBackgroundHandler) {
                     try {
                         handler.removeCallbacksAndMessages(null)

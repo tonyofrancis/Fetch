@@ -76,3 +76,8 @@ interface StorageResolver {
     fun renameFile(oldFile: String, newFile: String): Boolean
 
 }
+
+/** Optional read access for checksums and resuming older downloads on private storage. */
+interface ReadableStorageResolver {
+    fun openInputStream(file: String): java.io.InputStream
+}

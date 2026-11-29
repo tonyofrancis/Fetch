@@ -96,16 +96,19 @@ open class FetchImpl(override val namespace: String,
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
-                try {
-                    val enqueueBatch = fetchHandler.enqueueBatch(requests)
-                    uiHandler.post {
-                        func?.call(enqueueBatch)
-                    }
+                val results = try {
+                    fetchHandler.enqueueBatch(requests)
                 } catch (e: Exception) {
-                    logger.e("Failed to enqueue list $requests")
-                    val error = getErrorFromMessage(e.message)
-                    error.throwable = e
+                    logger.e("Failed to enqueue batch", e)
+                    val error = getErrorFromThrowable(e)
+                    requests.map { request ->
+                        val info = request.toDownloadInfo(DownloadInfo())
+                        info.namespace = namespace
+                        info.error = error
+                        Pair(info, false)
+                    }
                 }
+                uiHandler.post { func?.call(results) }
             }
         }
     }
@@ -1252,7 +1255,7 @@ open class FetchImpl(override val namespace: String,
     }
 
     override fun awaitFinishOrTimeout(allowTimeInMilliseconds: Long) {
-        com.tonyodev.fetch2.util.awaitFinishOrTimeout(allowTimeInMilliseconds, fetchHandler)
+        com.tonyodev.fetch2.util.awaitFinishOrTimeout(allowTimeInMilliseconds, fetchHandler, handlerWrapper)
     }
 
     override fun awaitFinish() {

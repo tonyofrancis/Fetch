@@ -59,8 +59,7 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
 
     override fun execute(request: Downloader.ServerRequest, interruptMonitor: InterruptMonitor): Downloader.Response? {
         CookieHandler.setDefault(cookieManager)
-        var httpUrl = URL(request.url)
-        var client = httpUrl.openConnection() as HttpURLConnection
+        val client = URL(request.url).openConnection() as HttpURLConnection
         try {
             onPreClientExecute(client, request)
             if (client.getRequestProperty("Referer") == null) {
@@ -68,30 +67,8 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
                 client.addRequestProperty("Referer", referer)
             }
             client.connect()
-            var responseHeaders = getCleanedHeaders(client.headerFields)
-            var code = client.responseCode
-            var redirectCount = 0
-            while (connectionPrefs.followsRedirect
-                    && redirectCount < MAX_REDIRECTS
-                    && (code == HttpURLConnection.HTTP_MOVED_TEMP
-                            || code == HttpURLConnection.HTTP_MOVED_PERM
-                            || code == HttpURLConnection.HTTP_SEE_OTHER
-                            || code == HTTP_TEMP_REDIRECT
-                            || code == HTTP_PERM_REDIRECT)) {
-                val location = getHeaderValue(responseHeaders, "Location") ?: break
-                redirectCount += 1
-                disconnectClient(client)
-                httpUrl = URL(httpUrl, location)
-                client = httpUrl.openConnection() as HttpURLConnection
-                onPreClientExecute(client, request)
-                if (client.getRequestProperty("Referer") == null) {
-                    val referer = getRefererFromUrl(request.url)
-                    client.addRequestProperty("Referer", referer)
-                }
-                client.connect()
-                responseHeaders = getCleanedHeaders(client.headerFields)
-                code = client.responseCode
-            }
+            val responseHeaders = getCleanedHeaders(client.headerFields)
+            val code = client.responseCode
             var success = false
             var contentLength = -1L
             var byteStream: InputStream? = null
@@ -179,7 +156,7 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
     }
 
     override fun verifyContentHash(request: Downloader.ServerRequest, hash: String): Boolean {
-        return verifyFileMd5(request.file, hash)
+        return verifyFileMd5(request, hash)
     }
 
     override fun onServerResponse(request: Downloader.ServerRequest, response: Downloader.Response) {
@@ -221,10 +198,5 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         var followsRedirect = true
     }
 
-    companion object {
-        private const val MAX_REDIRECTS = 5
-        private const val HTTP_TEMP_REDIRECT = 307
-        private const val HTTP_PERM_REDIRECT = 308
-    }
 
 }

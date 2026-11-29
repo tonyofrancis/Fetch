@@ -10,6 +10,8 @@ class DownloadInfoUpdater(private val fetchDatabaseManagerWrapper: FetchDatabase
         fetchDatabaseManagerWrapper.updateFileBytesInfoAndStatusOnly(downloadInfo)
     }
 
+    internal fun claimDestination(info: DownloadInfo, path: String) = fetchDatabaseManagerWrapper.claimDestination(info, path)
+
     fun update(downloadInfo: DownloadInfo) {
         fetchDatabaseManagerWrapper.update(downloadInfo)
     }
