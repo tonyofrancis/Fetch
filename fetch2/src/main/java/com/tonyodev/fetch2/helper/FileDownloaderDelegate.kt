@@ -14,14 +14,28 @@ class FileDownloaderDelegate(private val downloadInfoUpdater: DownloadInfoUpdate
                              private val retryOnNetworkGain: Boolean,
                              private val globalAutoRetryMaxAttempts: Int) : FileDownloader.Delegate {
 
+    private val lock = Any()
+
     @Volatile
     override var interrupted = false
+        set(value) {
+            synchronized(lock) {
+                field = value
+            }
+        }
 
     override fun onStarted(download: Download, downloadBlocks: List<DownloadBlock>, totalBlocks: Int) {
-        if (!interrupted) {
-            val downloadInfo = download as DownloadInfo
-            downloadInfo.status = Status.DOWNLOADING
-            downloadInfoUpdater.update(downloadInfo)
+        val shouldNotify = synchronized(lock) {
+            if (!interrupted) {
+                val downloadInfo = download as DownloadInfo
+                downloadInfo.status = Status.DOWNLOADING
+                downloadInfoUpdater.update(downloadInfo)
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldNotify) {
             fetchListener.onStarted(download, downloadBlocks, totalBlocks)
         }
     }
@@ -39,46 +53,63 @@ class FileDownloaderDelegate(private val downloadInfoUpdater: DownloadInfoUpdate
     }
 
     override fun onError(download: Download, error: Error, throwable: Throwable?) {
-        if (!interrupted) {
-            val maxAutoRetryAttempts = if (globalAutoRetryMaxAttempts != DEFAULT_GLOBAL_AUTO_RETRY_ATTEMPTS) {
-                globalAutoRetryMaxAttempts
+        val outcome = synchronized(lock) {
+            if (!interrupted) {
+                val maxAutoRetryAttempts = if (globalAutoRetryMaxAttempts != DEFAULT_GLOBAL_AUTO_RETRY_ATTEMPTS) {
+                    globalAutoRetryMaxAttempts
+                } else {
+                    download.autoRetryMaxAttempts
+                }
+                val downloadInfo = download as DownloadInfo
+                if (retryOnNetworkGain && downloadInfo.error == Error.NO_NETWORK_CONNECTION) {
+                    downloadInfo.status = Status.QUEUED
+                    downloadInfo.error = defaultNoError
+                    downloadInfoUpdater.update(downloadInfo)
+                    1
+                } else if (download.autoRetryAttempts < maxAutoRetryAttempts) {
+                    download.autoRetryAttempts += 1
+                    downloadInfo.status = Status.QUEUED
+                    downloadInfo.error = defaultNoError
+                    downloadInfoUpdater.update(downloadInfo)
+                    1
+                } else {
+                    downloadInfo.status = Status.FAILED
+                    downloadInfoUpdater.update(downloadInfo)
+                    2
+                }
             } else {
-                download.autoRetryMaxAttempts
+                0
             }
-            val downloadInfo = download as DownloadInfo
-            if (retryOnNetworkGain && downloadInfo.error == Error.NO_NETWORK_CONNECTION) {
-                downloadInfo.status = Status.QUEUED
-                downloadInfo.error = defaultNoError
-                downloadInfoUpdater.update(downloadInfo)
-                fetchListener.onQueued(download, true)
-            } else if (download.autoRetryAttempts < maxAutoRetryAttempts) {
-                download.autoRetryAttempts += 1
-                downloadInfo.status = Status.QUEUED
-                downloadInfo.error = defaultNoError
-                downloadInfoUpdater.update(downloadInfo)
-                fetchListener.onQueued(download, true)
-            } else {
-                downloadInfo.status = Status.FAILED
-                downloadInfoUpdater.update(downloadInfo)
-                fetchListener.onError(download, error, throwable)
-            }
+        }
+        when (outcome) {
+            1 -> fetchListener.onQueued(download, true)
+            2 -> fetchListener.onError(download, error, throwable)
         }
     }
 
     override fun onComplete(download: Download) {
-        if (!interrupted) {
-            val downloadInfo = download as DownloadInfo
-            downloadInfo.status = Status.COMPLETED
-            downloadInfoUpdater.update(downloadInfo)
+        val shouldNotify = synchronized(lock) {
+            if (!interrupted) {
+                val downloadInfo = download as DownloadInfo
+                downloadInfo.status = Status.COMPLETED
+                downloadInfoUpdater.update(downloadInfo)
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldNotify) {
             fetchListener.onCompleted(download)
         }
     }
 
     override fun saveDownloadProgress(download: Download) {
-        if (!interrupted) {
-            val downloadInfo = download as DownloadInfo
-            downloadInfo.status = Status.DOWNLOADING
-            downloadInfoUpdater.updateFileBytesInfoAndStatusOnly(downloadInfo)
+        synchronized(lock) {
+            if (!interrupted) {
+                val downloadInfo = download as DownloadInfo
+                downloadInfo.status = Status.DOWNLOADING
+                downloadInfoUpdater.updateFileBytesInfoAndStatusOnly(downloadInfo)
+            }
         }
     }
 

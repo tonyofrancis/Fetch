@@ -46,9 +46,17 @@ class NetworkInfoProvider(private val context: Context,
                 override fun onAvailable(network: Network) {
                     notifyNetworkChangeListeners()
                 }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    notifyNetworkChangeListeners()
+                }
             }
-            this.networkCallback = networkCallback
-            connectivityManager.registerNetworkCallback(networkRequest, networkCallback)
+            try {
+                connectivityManager.registerNetworkCallback(networkRequest, networkCallback)
+                this.networkCallback = networkCallback
+            } catch (_: Exception) {
+                this.networkCallback = null
+            }
         } else {
             try {
                 if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -88,6 +96,7 @@ class NetworkInfoProvider(private val context: Context,
         synchronized(lock) {
             networkChangeListenerSet.clear()
             if (broadcastRegistered) {
+                broadcastRegistered = false
                 try {
                     context.unregisterReceiver(networkChangeBroadcastReceiver)
                 } catch (_: Exception) {
@@ -96,8 +105,13 @@ class NetworkInfoProvider(private val context: Context,
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && connectivityManager != null) {
                 val networkCallback = this.networkCallback
+                this.networkCallback = null
                 if (networkCallback is ConnectivityManager.NetworkCallback) {
-                    connectivityManager.unregisterNetworkCallback(networkCallback)
+                    try {
+                        connectivityManager.unregisterNetworkCallback(networkCallback)
+                    } catch (_: Exception) {
+
+                    }
                 }
             }
         }
@@ -107,7 +121,7 @@ class NetworkInfoProvider(private val context: Context,
         if (networkType == NetworkType.WIFI_ONLY && context.isOnWiFi()) {
             return true
         }
-        if (networkType == NetworkType.UNMETERED && !context.isOnMeteredConnection()) {
+        if (networkType == NetworkType.UNMETERED && context.isNetworkAvailable() && !context.isOnMeteredConnection()) {
             return true
         }
         if (networkType == NetworkType.ALL && context.isNetworkAvailable()) {
@@ -120,9 +134,10 @@ class NetworkInfoProvider(private val context: Context,
         get() {
             val url = internetCheckUrl
             return if (url != null) {
+                var connection: HttpURLConnection? = null
                 try {
                     val urlConnection = URL(url)
-                    val connection = urlConnection.openConnection() as HttpURLConnection
+                    connection = urlConnection.openConnection() as HttpURLConnection
                     connection.connectTimeout = 15_000
                     connection.readTimeout = 20_000
                     connection.instanceFollowRedirects = true
@@ -132,6 +147,11 @@ class NetworkInfoProvider(private val context: Context,
                     connection.responseCode != -1
                 } catch (e: Exception) {
                     false
+                } finally {
+                    try {
+                        connection?.disconnect()
+                    } catch (_: Exception) {
+                    }
                 }
             } else {
                 context.isNetworkAvailable()

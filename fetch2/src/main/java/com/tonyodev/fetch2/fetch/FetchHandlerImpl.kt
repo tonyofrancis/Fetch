@@ -59,22 +59,35 @@ class FetchHandlerImpl(private val namespace: String,
 
     override fun enqueueBatch(requests: List<Request>): List<Pair<DownloadInfo, Boolean>> {
         val downloadInfos = mutableListOf<DownloadInfo>()
+        val existingUpdates = mutableListOf<DownloadInfo>()
+        val results = mutableListOf<Pair<DownloadInfo, Boolean>>()
         requests.forEach {
             val downloadInfo = it.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
 
             downloadInfo.namespace = namespace
             val existing = prepareDownloadInfoForEnqueue(downloadInfo)
-            downloadInfo.status = if (it.downloadOnEnqueue) {
-                Status.QUEUED
+            if (downloadInfo.status != Status.COMPLETED) {
+                downloadInfo.status = if (it.downloadOnEnqueue) {
+                    Status.QUEUED
+                } else {
+                    Status.ADDED
+                }
+                if (!existing) {
+                    downloadInfos.add(downloadInfo)
+                } else {
+                    existingUpdates.add(downloadInfo)
+                }
             } else {
-                Status.ADDED
-            }
-
-            if (downloadInfo.status != Status.COMPLETED && !existing) {
-                downloadInfos.add(downloadInfo)
+                results.add(Pair(downloadInfo, true))
             }
         }
-        val results = fetchDatabaseManagerWrapper.insert(downloadInfos)
+        if (downloadInfos.isNotEmpty()) {
+            results.addAll(fetchDatabaseManagerWrapper.insert(downloadInfos))
+        }
+        if (existingUpdates.isNotEmpty()) {
+            fetchDatabaseManagerWrapper.update(existingUpdates)
+            existingUpdates.forEach { results.add(Pair(it, true)) }
+        }
         startPriorityQueueIfNotStarted()
         return results
     }
@@ -194,10 +207,9 @@ class FetchHandlerImpl(private val namespace: String,
                 return false
             }
             EnqueueAction.INCREMENT_FILE_NAME -> {
-                if (createFileOnEnqueue) {
-                    storageResolver.createFile(downloadInfo.file, true)
+                if (createFileOnEnqueue || existingDownload != null || storageResolver.fileExists(downloadInfo.file)) {
+                    downloadInfo.file = storageResolver.createFile(downloadInfo.file, true)
                 }
-                downloadInfo.file = downloadInfo.file
                 downloadInfo.id = getUniqueId(downloadInfo.url, downloadInfo.file)
                 false
             }
@@ -223,7 +235,7 @@ class FetchHandlerImpl(private val namespace: String,
     private fun prepareCompletedDownloadInfoForEnqueue(downloadInfo: DownloadInfo) {
         val existingDownload = fetchDatabaseManagerWrapper.getByFile(downloadInfo.file)
         if (existingDownload != null) {
-            deleteDownloads(listOf(downloadInfo))
+            removeDownloads(listOf(existingDownload))
         }
     }
 
@@ -632,9 +644,9 @@ class FetchHandlerImpl(private val namespace: String,
     }
 
     override fun setGlobalNetworkType(networkType: NetworkType) {
+        val ids = downloadManager.getActiveDownloadsIds()
         priorityListProcessor.stop()
         priorityListProcessor.globalNetworkType = networkType
-        val ids = downloadManager.getActiveDownloadsIds()
         if (ids.isNotEmpty()) {
             var downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
             if (downloads.isNotEmpty()) {
@@ -653,15 +665,15 @@ class FetchHandlerImpl(private val namespace: String,
     }
 
     override fun setDownloadConcurrentLimit(downloadConcurrentLimit: Int) {
-        priorityListProcessor.stop()
         val ids = downloadManager.getActiveDownloadsIds()
+        priorityListProcessor.stop()
+        downloadManager.concurrentLimit = downloadConcurrentLimit
+        priorityListProcessor.downloadConcurrentLimit = downloadConcurrentLimit
         if (ids.isNotEmpty()) {
             var downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
             if (downloads.isNotEmpty()) {
                 cancelDownloadsIfDownloading(downloads)
                 downloads = fetchDatabaseManagerWrapper.get(ids).filterNotNull()
-                downloadManager.concurrentLimit = downloadConcurrentLimit
-                priorityListProcessor.downloadConcurrentLimit = downloadConcurrentLimit
                 downloads.forEach {
                     if (it.status == Status.DOWNLOADING) {
                         it.status = Status.QUEUED

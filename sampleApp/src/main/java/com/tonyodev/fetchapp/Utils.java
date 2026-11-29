@@ -22,8 +22,13 @@ public final class Utils {
     @NonNull
     public static String getMimeType(@NonNull final Context context, @NonNull final Uri uri) {
         final ContentResolver cR = context.getContentResolver();
-        final MimeTypeMap mime = MimeTypeMap.getSingleton();
-        String type = mime.getExtensionFromMimeType(cR.getType(uri));
+        String type = cR.getType(uri);
+        if (type == null) {
+            final String extension = MimeTypeMap.getFileExtensionFromUrl(uri.toString());
+            if (extension != null && !extension.isEmpty()) {
+                type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase());
+            }
+        }
         if (type == null) {
             type = "*/*";
         }

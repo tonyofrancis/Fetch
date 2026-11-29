@@ -86,7 +86,7 @@ interface FetchFileServer {
             /** context*/
             private val context: Context) {
 
-        private var serverSocket = ServerSocket(0)
+        private var serverSocket: ServerSocket? = null
         private var clearDatabaseOnShutdown = false
         private var logger = FetchFileServerLogger()
         private var fileServerAuthenticator: FetchFileServerAuthenticator? = null
@@ -208,7 +208,7 @@ interface FetchFileServer {
          * */
         fun build(): FetchFileServer {
             return FetchFileServerImpl(context = context.applicationContext,
-                    serverSocket = serverSocket,
+                    serverSocket = serverSocket ?: ServerSocket(0),
                     clearFileResourcesDatabaseOnShutdown = clearDatabaseOnShutdown,
                     logger = logger,
                     databaseName = fileResourceDatabaseName,

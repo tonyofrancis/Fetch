@@ -46,7 +46,7 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
                 type = TYPE_FILE,
                 fileResourceId = getFileResourceIdFromUrl(request.url),
                 rangeStart = range.first,
-                rangeEnd = range.second,
+                rangeEnd = if (range.second > -1L) range.second + 1L else -1L,
                 authorization = authorization,
                 client = headers[FileRequest.FIELD_CLIENT]
                         ?: UUID.randomUUID().toString(),
@@ -61,79 +61,84 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
 
     override fun execute(request: Downloader.ServerRequest, interruptMonitor: InterruptMonitor): Downloader.Response? {
         val transporter = FetchFileResourceTransporter()
-        val transporterRequest = onPreClientExecute(transporter, request)
-        transporter.connect(transporterRequest.inetSocketAddress)
-        transporter.sendFileRequest(transporterRequest.fileRequest)
-        while (!interruptMonitor.isInterrupted) {
-            val serverResponse = transporter.receiveFileResponse()
-            val code = serverResponse.status
-            val isSuccessful = serverResponse.connection == FileResponse.OPEN_CONNECTION &&
-                    serverResponse.type == TYPE_FILE && serverResponse.status == HttpURLConnection.HTTP_PARTIAL
-            val contentLength = serverResponse.contentLength
-            val inputStream = transporter.getInputStream()
-            val errorResponse = if (!isSuccessful) {
-                copyStreamToString(inputStream, false)
-            } else {
-                null
-            }
-            val responseHeaders = mutableMapOf<String, List<String>>()
-            try {
-                val json = JSONObject(serverResponse.toJsonString)
-                json.keys().forEach {
-                    responseHeaders[it] = listOf(json.get(it).toString())
+        try {
+            val transporterRequest = onPreClientExecute(transporter, request)
+            transporter.connect(transporterRequest.inetSocketAddress)
+            transporter.sendFileRequest(transporterRequest.fileRequest)
+            while (!interruptMonitor.isInterrupted) {
+                val serverResponse = transporter.receiveFileResponse()
+                val code = serverResponse.status
+                val isSuccessful = serverResponse.connection == FileResponse.OPEN_CONNECTION &&
+                        serverResponse.type == TYPE_FILE && serverResponse.status == HttpURLConnection.HTTP_PARTIAL
+                val contentLength = serverResponse.contentLength
+                val inputStream = transporter.getInputStream()
+                val errorResponse = if (!isSuccessful) {
+                    copyStreamToString(inputStream, false)
+                } else {
+                    null
                 }
-            } catch (_: Exception) {
+                val responseHeaders = mutableMapOf<String, List<String>>()
+                try {
+                    val json = JSONObject(serverResponse.toJsonString)
+                    json.keys().forEach {
+                        responseHeaders[it] = listOf(json.get(it).toString())
+                    }
+                } catch (_: Exception) {
 
+                }
+                if (!responseHeaders.containsKey("Content-MD5")) {
+                    responseHeaders["Content-MD5"] = listOf(serverResponse.md5)
+                }
+                val hash = getContentHash(responseHeaders)
+                val acceptsRanges = code == HttpURLConnection.HTTP_PARTIAL ||
+                        responseHeaders["Accept-Ranges"]?.firstOrNull() == "bytes"
+
+                onServerResponse(request, Downloader.Response(
+                    code = code,
+                    isSuccessful = isSuccessful,
+                    contentLength = contentLength,
+                    byteStream = null,
+                    request = request,
+                    hash = hash,
+                    responseHeaders = responseHeaders,
+                    acceptsRanges = acceptsRanges,
+                    errorResponse = errorResponse))
+
+                val response = Downloader.Response(
+                    code = code,
+                    isSuccessful = isSuccessful,
+                    contentLength = contentLength,
+                    byteStream = inputStream,
+                    request = request,
+                    hash = hash,
+                    responseHeaders = responseHeaders,
+                    acceptsRanges = acceptsRanges,
+                    errorResponse = errorResponse)
+
+                connections[response] = transporter
+                return response
             }
-            if (!responseHeaders.containsKey("Content-MD5")) {
-                responseHeaders["Content-MD5"] = listOf(serverResponse.md5)
-            }
-            val hash = getContentHash(responseHeaders)
-            val acceptsRanges = code == HttpURLConnection.HTTP_PARTIAL ||
-                    responseHeaders["Accept-Ranges"]?.firstOrNull() == "bytes"
-
-            onServerResponse(request, Downloader.Response(
-                code = code,
-                isSuccessful = isSuccessful,
-                contentLength = contentLength,
-                byteStream = null,
-                request = request,
-                hash = hash,
-                responseHeaders = responseHeaders,
-                acceptsRanges = acceptsRanges,
-                errorResponse = errorResponse))
-
-            val response = Downloader.Response(
-                code = code,
-                isSuccessful = isSuccessful,
-                contentLength = contentLength,
-                byteStream = inputStream,
-                request = request,
-                hash = hash,
-                responseHeaders = responseHeaders,
-                acceptsRanges = acceptsRanges,
-                errorResponse = errorResponse)
-
-            connections[response] = transporter
-            return response
+            transporter.close()
+            return null
+        } catch (e: Exception) {
+            transporter.close()
+            throw e
         }
-        return null
     }
 
     override fun disconnect(response: Downloader.Response) {
-        if (connections.contains(response)) {
-            val transporter = connections[response]
-            connections.remove(response)
-            transporter?.close()
-        }
+        val transporter = connections.remove(response)
+        transporter?.close()
     }
 
     override fun close() {
         try {
-            connections.entries.forEach {
-                it.value.close()
+            synchronized(connections) {
+                connections.entries.forEach {
+                    it.value.close()
+                }
+                connections.clear()
             }
-            connections.clear()
         } catch (_: Exception) {
 
         }
@@ -146,11 +151,7 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
     override fun getRequestFileDownloaderType(request: Downloader.ServerRequest, supportedFileDownloaderTypes: Set<Downloader.FileDownloaderType>) = fileDownloaderType
 
     override fun verifyContentHash(request: Downloader.ServerRequest, hash: String): Boolean {
-        if (hash.isEmpty()) {
-            return true
-        }
-        val fileMd5 = getFileMd5String(request.file)
-        return fileMd5?.contentEquals(hash) ?: true
+        return verifyFileMd5(request.file, hash)
     }
 
     override fun getContentHash(responseHeaders: MutableMap<String, List<String>>): String {

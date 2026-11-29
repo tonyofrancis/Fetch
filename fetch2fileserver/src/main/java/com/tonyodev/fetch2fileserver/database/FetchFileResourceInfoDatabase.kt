@@ -2,6 +2,8 @@ package com.tonyodev.fetch2fileserver.database
 
 import androidx.room.*
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.Closeable
 
 class FetchFileResourceInfoDatabase(context: Context,
@@ -91,11 +93,14 @@ class FetchFileResourceInfoDatabase(context: Context,
             return if (page == -1 && size == -1) {
                 fileResourceInfoDao.get()
             } else {
-                var offset = 0
-                for (i in 0 until page) {
-                    offset += FileResourceInfoDatabase.MAX_PAGE_SIZE
+                val safePage = maxOf(0, page)
+                val safeSize = size.coerceIn(1, FileResourceInfoDatabase.MAX_PAGE_SIZE)
+                val offsetLong = safePage.toLong() * safeSize.toLong()
+                if (offsetLong > Int.MAX_VALUE) {
+                    emptyList()
+                } else {
+                    fileResourceInfoDao.getPage(safeSize, offsetLong.toInt())
                 }
-                fileResourceInfoDao.getPage(size, offset)
             }
         }
     }
@@ -104,17 +109,24 @@ class FetchFileResourceInfoDatabase(context: Context,
         synchronized(lock) {
             throwExceptionIfClosed()
             val fileResources = getAll(page, size)
-            val stringBuilder = StringBuilder("{\"catalog\":[")
-            fileResources.forEachIndexed { index, fileResource ->
-                stringBuilder.append("{\"id\":${fileResource.id},\"name\":\"${fileResource.name}\"," +
-                        "\"length\":${fileResource.length},\"extras\":${fileResource.extras}," +
-                        "\"md5\":\"${fileResource.md5}\"}")
-                if (index != fileResources.size - 1) {
-                    stringBuilder.append(",")
-                }
+            val catalogArray = JSONArray()
+            fileResources.forEach { fileResource ->
+                val item = JSONObject()
+                item.put("id", fileResource.id)
+                item.put("name", fileResource.name)
+                item.put("length", fileResource.length)
+                item.put("extras", try {
+                    JSONObject(fileResource.extras)
+                } catch (_: Exception) {
+                    JSONObject()
+                })
+                item.put("md5", fileResource.md5)
+                catalogArray.put(item)
             }
-            stringBuilder.append("],\"size\":${fileResources.size}}")
-            return stringBuilder.toString()
+            val root = JSONObject()
+            root.put("catalog", catalogArray)
+            root.put("size", fileResources.size)
+            return root.toString()
         }
     }
 

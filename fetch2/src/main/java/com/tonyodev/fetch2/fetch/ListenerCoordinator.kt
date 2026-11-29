@@ -163,7 +163,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onQueued(groupId, download, waitingOnNetwork, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onQueued(groupId, download, waitingOnNetwork, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -207,7 +209,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onWaitingNetwork(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onWaitingNetwork(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -258,7 +262,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onCompleted(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onCompleted(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -309,7 +315,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onError(groupId, download, error, throwable, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onError(groupId, download, error, throwable, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -337,7 +345,9 @@ class ListenerCoordinator(val namespace: String,
                         if (fetchListener == null) {
                             iterator.remove()
                         } else {
-                            fetchListener.onDownloadBlockUpdated(download, downloadBlock, totalBlocks)
+                            uiHandler.post {
+                                fetchListener.onDownloadBlockUpdated(download, downloadBlock, totalBlocks)
+                            }
                         }
                     }
                 }
@@ -351,7 +361,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onDownloadBlockUpdated(groupId, download, downloadBlock, totalBlocks, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onDownloadBlockUpdated(groupId, download, downloadBlock, totalBlocks, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -391,7 +403,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onStarted(groupId, download, downloadBlocks, totalBlocks, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onStarted(groupId, download, downloadBlocks, totalBlocks, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -442,7 +456,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onProgress(groupId, download, etaInMilliSeconds, downloadedBytesPerSecond, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onProgress(groupId, download, etaInMilliSeconds, downloadedBytesPerSecond, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -493,7 +509,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onPaused(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onPaused(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -544,7 +562,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onResumed(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onResumed(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -595,7 +615,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onCancelled(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onCancelled(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -646,7 +668,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onRemoved(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onRemoved(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -697,7 +721,9 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onDeleted(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    fetchListener.onDeleted(groupId, download, fetchGroup)
+                                }
                             }
                         }
                     }
@@ -723,6 +749,15 @@ class ListenerCoordinator(val namespace: String,
             fetchGroupListenerMap.clear()
             fetchNotificationManagerList.clear()
             downloadsObserverMap.clear()
+        }
+    }
+
+    fun close() {
+        synchronized(lock) {
+            try {
+                fetchNotificationHandler.looper.quitSafely()
+            } catch (_: Exception) {
+            }
         }
     }
 

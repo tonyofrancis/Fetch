@@ -15,19 +15,22 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
 import java.net.SocketAddress
+import java.util.Locale
 
 class FetchFileResourceTransporter(private val client: Socket = Socket()) : FileResourceTransporter {
 
 
     private lateinit var dataInput: DataInputStream
     private lateinit var dataOutput: DataOutputStream
-    private val lock = Any()
+    private val readLock = Any()
+    private val writeLock = Any()
+    private val closeLock = Any()
     @Volatile
     private var closed = false
 
     override val isClosed: Boolean
         get() {
-            synchronized(lock) {
+            synchronized(closeLock) {
                 return closed
             }
         }
@@ -43,7 +46,7 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun connect(socketAddress: SocketAddress) {
-        synchronized(lock) {
+        synchronized(closeLock) {
             throwExceptionIfClosed()
             client.connect(socketAddress)
             dataInput = DataInputStream(client.getInputStream())
@@ -52,7 +55,7 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun receiveFileRequest(): FileRequest {
-        return synchronized(lock) {
+        return synchronized(readLock) {
             throwExceptionIfClosed()
             throwIfNotConnected()
             val json = JSONObject(dataInput.readUTF())
@@ -74,11 +77,11 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
             }
             var page = json.getInt(FileRequest.FIELD_PAGE)
             var size = json.getInt(FileRequest.FIELD_SIZE)
-            if ((rangeStart < 0L || rangeStart > rangeEnd) && rangeEnd > -1) {
-                rangeStart = 0L
-            }
             if (rangeEnd < 0L) {
                 rangeEnd = -1L
+            }
+            if (rangeStart < 0L || (rangeEnd > -1L && rangeStart > rangeEnd)) {
+                rangeStart = 0L
             }
             if (page < -1) {
                 page = -1
@@ -102,7 +105,7 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun sendFileRequest(fileRequest: FileRequest) {
-        synchronized(lock) {
+        synchronized(writeLock) {
             throwExceptionIfClosed()
             throwIfNotConnected()
             dataOutput.writeUTF(fileRequest.toJsonString)
@@ -111,10 +114,14 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun receiveFileResponse(): FileResponse {
-        return synchronized(lock) {
+        return synchronized(readLock) {
             throwExceptionIfClosed()
             throwIfNotConnected()
-            val json = JSONObject(dataInput.readUTF().lowercase())
+            val rawJson = JSONObject(dataInput.readUTF())
+            val json = JSONObject()
+            rawJson.keys().forEach { key ->
+                json.put(key.lowercase(Locale.ROOT), rawJson.get(key))
+            }
             val status = json.getInt(FIELD_STATUS)
             val requestType = json.getInt(FIELD_TYPE)
             val connection = json.getInt(FIELD_CONNECTION)
@@ -134,7 +141,7 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun sendFileResponse(fileResponse: FileResponse) {
-        synchronized(lock) {
+        synchronized(writeLock) {
             throwExceptionIfClosed()
             throwIfNotConnected()
             dataOutput.writeUTF(fileResponse.toJsonString)
@@ -143,7 +150,7 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun sendRawBytes(byteArray: ByteArray, offset: Int, length: Int) {
-        synchronized(lock) {
+        synchronized(writeLock) {
             throwExceptionIfClosed()
             throwIfNotConnected()
             dataOutput.write(byteArray, offset, length)
@@ -152,7 +159,7 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun readRawBytes(byteArray: ByteArray, offset: Int, length: Int): Int {
-        return synchronized(lock) {
+        return synchronized(readLock) {
             throwExceptionIfClosed()
             throwIfNotConnected()
             dataInput.read(byteArray, offset, length)
@@ -160,7 +167,7 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun getInputStream(): InputStream {
-        synchronized(lock) {
+        synchronized(closeLock) {
             throwExceptionIfClosed()
             throwIfNotConnected()
             return dataInput
@@ -168,7 +175,7 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun getOutputStream(): OutputStream {
-        synchronized(lock) {
+        synchronized(closeLock) {
             throwExceptionIfClosed()
             throwIfNotConnected()
             return dataOutput
@@ -176,15 +183,19 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
     override fun close() {
-        synchronized(lock) {
+        synchronized(closeLock) {
             if (!closed) {
                 closed = true
                 try {
-                    dataInput.close()
+                    if (::dataInput.isInitialized) {
+                        dataInput.close()
+                    }
                 } catch (_: Exception) {
                 }
                 try {
-                    dataOutput.close()
+                    if (::dataOutput.isInitialized) {
+                        dataOutput.close()
+                    }
                 } catch (_: Exception) {
                 }
                 try {
@@ -201,9 +212,8 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
         }
     }
 
-    @Suppress("SENSELESS_COMPARISON")
     private fun throwIfNotConnected() {
-        if (dataInput == null || dataOutput == null) {
+        if (!::dataInput.isInitialized || !::dataOutput.isInitialized) {
             throw Exception("You forgot to call connect before calling this method.")
         }
     }

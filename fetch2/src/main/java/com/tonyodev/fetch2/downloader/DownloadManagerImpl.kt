@@ -34,6 +34,7 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
     private val lock = Any()
     private var executor: ExecutorService? = getNewDownloadExecutorService(concurrentLimit)
 
+    @Volatile
     var priorityBackoffResetCallback: PriorityBackoffResetCallback? = null
 
     @Volatile
@@ -41,7 +42,7 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
         set(value) {
             synchronized(lock) {
                 try {
-                    getActiveDownloadsIds().forEach { id ->
+                    currentDownloadsMap.keys.toList().forEach { id ->
                         cancelDownloadNoLock(id)
                     }
                 } catch (_: Exception) {
@@ -51,8 +52,9 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                 } catch (_: Exception) {
                 }
                 executor = getNewDownloadExecutorService(value)
+                val oldValue = field
                 field = value
-                logger.d("DownloadManager concurrentLimit changed from $field to $value")
+                logger.d("DownloadManager concurrentLimit changed from $oldValue to $value")
             }
         }
     private val currentDownloadsMap = hashMapOf<Int, FileDownloader?>()
@@ -77,24 +79,26 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                         "the download queue is full")
                 return false
             }
-            downloadCounter += 1
-            currentDownloadsMap[download.id] = null
-            downloadManagerCoordinator.addFileDownloader(download.id, null)
             val downloadExecutor = executor
             if (downloadExecutor != null && !downloadExecutor.isShutdown) {
+                downloadCounter += 1
+                currentDownloadsMap[download.id] = null
+                downloadManagerCoordinator.addFileDownloader(download.id, null)
                 downloadExecutor.execute {
                     try {
                         Thread.currentThread().name = "${download.namespace}-${download.id}"
                     } catch (_: Exception) {
 
                     }
+                    var fileDownloader: FileDownloader? = null
                     try {
-                        val fileDownloader = getNewFileDownloaderForDownload(download)
+                        val newFileDownloader = getNewFileDownloaderForDownload(download)
                         val runDownload = synchronized(lock) {
-                            if (currentDownloadsMap.containsKey(download.id)) {
-                                fileDownloader.delegate = getFileDownloaderDelegate()
-                                currentDownloadsMap[download.id] = fileDownloader
-                                downloadManagerCoordinator.addFileDownloader(download.id, fileDownloader)
+                            if (currentDownloadsMap.containsKey(download.id) && currentDownloadsMap[download.id] == null) {
+                                newFileDownloader.delegate = getFileDownloaderDelegate()
+                                currentDownloadsMap[download.id] = newFileDownloader
+                                downloadManagerCoordinator.addFileDownloader(download.id, newFileDownloader)
+                                fileDownloader = newFileDownloader
                                 logger.d("DownloadManager starting download $download")
                                 true
                             } else {
@@ -102,14 +106,14 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                             }
                         }
                         if (runDownload) {
-                            fileDownloader.run()
+                            newFileDownloader.run()
                         }
-                        removeDownloadMappings(download)
+                        removeDownloadMappings(download, fileDownloader)
                         groupInfoProvider.clean()
                     } catch (e: Exception) {
                         logger.e("DownloadManager failed to start download $download", e)
                     } finally {
-                        removeDownloadMappings(download)
+                        removeDownloadMappings(download, fileDownloader)
                         priorityBackoffResetCallback?.onResetBackoffTime(namespace)
                     }
                 }
@@ -120,13 +124,13 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
         }
     }
 
-    private fun removeDownloadMappings(download: Download) {
+    private fun removeDownloadMappings(download: Download, fileDownloader: FileDownloader?) {
         synchronized(lock) {
-            if (currentDownloadsMap.containsKey(download.id)) {
+            if (currentDownloadsMap.containsKey(download.id) && currentDownloadsMap[download.id] === fileDownloader) {
                 currentDownloadsMap.remove(download.id)
-                downloadCounter -= 1
+                downloadCounter = maxOf(0, downloadCounter - 1)
+                downloadManagerCoordinator.removeFileDownloader(download.id)
             }
-            downloadManagerCoordinator.removeFileDownloader(download.id)
         }
     }
 
@@ -138,14 +142,17 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
 
     private fun cancelDownloadNoLock(downloadId: Int): Boolean {
         throwExceptionIfClosed()
-        val fileDownloader = currentDownloadsMap[downloadId]
-        return if (fileDownloader != null) {
-            fileDownloader.interrupted = true
-            currentDownloadsMap.remove(downloadId)
-            downloadCounter -= 1
+        return if (currentDownloadsMap.containsKey(downloadId)) {
+            val fileDownloader = currentDownloadsMap.remove(downloadId)
+            downloadCounter = maxOf(0, downloadCounter - 1)
             downloadManagerCoordinator.removeFileDownloader(downloadId)
-            logger.d("DownloadManager cancelled download ${fileDownloader.download}")
-            fileDownloader.interrupted
+            if (fileDownloader != null) {
+                fileDownloader.interrupted = true
+                logger.d("DownloadManager cancelled download ${fileDownloader.download}")
+                fileDownloader.interrupted
+            } else {
+                true
+            }
         } else {
             downloadManagerCoordinator.interruptDownload(downloadId)
             false
@@ -172,6 +179,9 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                         }
                     }
         }
+        currentDownloadsMap.keys.forEach { id ->
+            downloadManagerCoordinator.removeFileDownloader(id)
+        }
         currentDownloadsMap.clear()
         downloadCounter = 0
     }
@@ -183,8 +193,8 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                     if (fileDownloader != null) {
                         fileDownloader.terminated = true
                         logger.d("DownloadManager terminated download ${fileDownloader.download}")
-                        downloadManagerCoordinator.removeFileDownloader(it.key)
                     }
+                    downloadManagerCoordinator.removeFileDownloader(it.key)
                 }
         currentDownloadsMap.clear()
         downloadCounter = 0

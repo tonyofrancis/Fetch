@@ -34,14 +34,16 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
 
     override val notificationManagerAction: String = "DEFAULT_FETCH2_NOTIFICATION_MANAGER_ACTION_" + System.currentTimeMillis()
 
-    override val broadcastReceiver: BroadcastReceiver
-        get() = object: BroadcastReceiver() {
+    private val receiver: BroadcastReceiver = object : BroadcastReceiver() {
 
-            override fun onReceive(context: Context?, intent: Intent?) {
-                onDownloadNotificationActionTriggered(context, intent, this@DefaultFetchNotificationManager)
-            }
-
+        override fun onReceive(context: Context?, intent: Intent?) {
+            onDownloadNotificationActionTriggered(context, intent, this@DefaultFetchNotificationManager)
         }
+
+    }
+
+    override val broadcastReceiver: BroadcastReceiver
+        get() = receiver
 
     init {
         initialize()
@@ -88,7 +90,7 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
         val style = NotificationCompat.InboxStyle()
         for (downloadNotification in downloadNotifications) {
             val contentTitle = getSubtitleText(context, downloadNotification)
-            style.addLine("${downloadNotification.total} $contentTitle")
+            style.addLine("${downloadNotification.title} $contentTitle")
         }
         notificationBuilder.setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
@@ -156,6 +158,7 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
                                         actionType: DownloadNotification.ActionType): PendingIntent {
         synchronized(downloadNotificationsMap) {
             val intent = Intent(notificationManagerAction)
+            intent.setPackage(context.packageName)
             intent.putExtra(EXTRA_NAMESPACE, downloadNotification.namespace)
             intent.putExtra(EXTRA_DOWNLOAD_ID, downloadNotification.notificationId)
             intent.putExtra(EXTRA_NOTIFICATION_ID, downloadNotification.notificationId)
@@ -170,17 +173,18 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
                 else -> ACTION_TYPE_INVALID
             }
             intent.putExtra(EXTRA_ACTION_TYPE, action)
+            val requestCode = (downloadNotification.notificationId * 31) + action
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 PendingIntent.getBroadcast(
                     context,
-                    downloadNotification.notificationId + action,
+                    requestCode,
                     intent,
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
             } else {
                 PendingIntent.getBroadcast(
                     context,
-                    downloadNotification.notificationId + action,
+                    requestCode,
                     intent,
                     PendingIntent.FLAG_UPDATE_CURRENT
                 )
@@ -193,6 +197,7 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
                                              actionType: DownloadNotification.ActionType): PendingIntent {
         synchronized(downloadNotificationsMap) {
             val intent = Intent(notificationManagerAction)
+            intent.setPackage(context.packageName)
             intent.putExtra(EXTRA_NOTIFICATION_GROUP_ID, groupId)
             intent.putExtra(EXTRA_DOWNLOAD_NOTIFICATIONS, ArrayList(downloadNotifications))
             intent.putExtra(EXTRA_GROUP_ACTION, true)
@@ -205,17 +210,18 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
                 else -> ACTION_TYPE_INVALID
             }
             intent.putExtra(EXTRA_ACTION_TYPE, action)
+            val requestCode = ((groupId * 31) + action) xor 0x5F3759DF
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 PendingIntent.getBroadcast(
                     context,
-                    groupId + action,
+                    requestCode,
                     intent,
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
             } else {
                 PendingIntent.getBroadcast(
                     context,
-                    groupId + action,
+                    requestCode,
                     intent,
                     PendingIntent.FLAG_UPDATE_CURRENT
                 )
@@ -292,8 +298,15 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
     override fun postDownloadUpdate(download: Download): Boolean {
         return synchronized(downloadNotificationsMap) {
             if (downloadNotificationsMap.size > 50) {
-                downloadNotificationsBuilderMap.clear()
-                downloadNotificationsMap.clear()
+                val iterator = downloadNotificationsMap.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (!entry.value.isOnGoingNotification) {
+                        downloadNotificationsBuilderMap.remove(entry.key)
+                        downloadNotificationExcludeSet.remove(entry.key)
+                        iterator.remove()
+                    }
+                }
             }
             val downloadNotification = downloadNotificationsMap[download.id] ?: DownloadNotification()
             downloadNotification.status = download.status

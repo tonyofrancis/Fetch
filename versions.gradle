@@ -20,6 +20,6 @@ ext {
     timber_version = "5.0.1"
     agp_version = '8.7.2'
     multidex_version = '2.0.1'
-    library_version = '3.4.0'
-    library_version_code = 84
+    library_version = '3.4.1'
+    library_version_code = 85
 }

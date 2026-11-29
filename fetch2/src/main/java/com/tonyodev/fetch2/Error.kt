@@ -15,11 +15,13 @@ enum class Error(
          * Fetch will not save the throwable in the database for later use.
          * Only the error enum type and value field of the error will be saved. This throwable field may be null.
          * */
+        @Volatile
         var throwable: Throwable? = null,
 
         /** The http response containing the reason the error may have occured. It will only be present
          * at the time the error occurs and will not be saved in the Fetch database.
          * This httpResponse may be null.*/
+        @Volatile
         var httpResponse: Downloader.Response? = null) {
 
     /** Indicates that the specific issue or error is not known.*/
@@ -156,6 +158,7 @@ enum class Error(
                 10 -> DOWNLOAD_NOT_FOUND
                 11 -> FETCH_DATABASE_ERROR
                 13 -> REQUEST_WITH_ID_ALREADY_EXIST
+                14 -> REQUEST_WITH_FILE_PATH_ALREADY_EXIST
                 15 -> REQUEST_NOT_SUCCESSFUL
                 16 -> UNKNOWN_IO_ERROR
                 17 -> FILE_NOT_FOUND

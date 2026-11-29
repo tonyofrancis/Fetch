@@ -44,12 +44,11 @@ open class RxFetchImpl(override val namespace: String,
             val hasActiveDownloads = fetchHandler.hasActiveDownloads(false)
             uiHandler.post {
                 if (!isClosed) {
-                    val iterator = activeDownloadsSet.iterator()
-                    var activeDownloadInfo: ActiveDownloadInfo
-                    var hasActive: Boolean
-                    while (iterator.hasNext()) {
-                        activeDownloadInfo = iterator.next()
-                        hasActive = if (activeDownloadInfo.includeAddedDownloads) hasActiveDownloadsAdded else hasActiveDownloads
+                    val snapshot = synchronized(activeDownloadsSet) {
+                        activeDownloadsSet.toList()
+                    }
+                    for (activeDownloadInfo in snapshot) {
+                        val hasActive = if (activeDownloadInfo.includeAddedDownloads) hasActiveDownloadsAdded else hasActiveDownloads
                         activeDownloadInfo.fetchObserver.onChanged(hasActive, Reason.REPORTING)
                     }
                 }
@@ -71,11 +70,30 @@ open class RxFetchImpl(override val namespace: String,
         handlerWrapper.postDelayed(activeDownloadsRunnable, fetchConfiguration.activeDownloadsCheckInterval)
     }
 
+    private fun <T : Any> executeOnScheduler(useWorkerScheduler: Boolean = false, action: () -> T): Convertible<T> {
+        return synchronized(lock) {
+            throwExceptionIfClosed()
+            Flowable.defer {
+                synchronized(lock) {
+                    throwExceptionIfClosed()
+                }
+                val targetScheduler = if (useWorkerScheduler) {
+                    AndroidSchedulers.from(handlerWrapper.getWorkTaskLooper())
+                } else {
+                    scheduler
+                }
+                Flowable.fromCallable {
+                    throwExceptionIfClosed()
+                    action()
+                }.subscribeOn(targetScheduler)
+            }.observeOn(uiScheduler).toConvertible()
+        }
+    }
+
     override fun enqueue(request: Request): Convertible<Request> {
         return enqueue(listOf(request))
                 .flowable
-                .subscribeOn(scheduler)
-                .flatMap {
+                .map {
                     if (it.isNotEmpty()) {
                         val enqueuedPair = it.first()
                         if (enqueuedPair.second != Error.NONE) {
@@ -86,587 +104,355 @@ open class RxFetchImpl(override val namespace: String,
                                 throw FetchException(ENQUEUE_NOT_SUCCESSFUL)
                             }
                         } else {
-                            Flowable.just(enqueuedPair.first)
+                            enqueuedPair.first
                         }
                     } else {
                         throw FetchException(ENQUEUE_NOT_SUCCESSFUL)
                     }
                 }
-                .observeOn(uiScheduler)
                 .toConvertible()
     }
 
     override fun enqueue(requests: List<Request>): Convertible<List<Pair<Request, Error>>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(requests)
-                    .subscribeOn(scheduler)
-                    .flatMap { requests ->
-                        throwExceptionIfClosed()
-                        val distinctCount = requests.distinctBy { it.file }.count()
-                        if (distinctCount != requests.size) {
-                            throw FetchException(ENQUEUED_REQUESTS_ARE_NOT_DISTINCT)
+        return executeOnScheduler {
+            val distinctCount = requests.distinctBy { it.file }.count()
+            if (distinctCount != requests.size) {
+                throw FetchException(ENQUEUED_REQUESTS_ARE_NOT_DISTINCT)
+            }
+            val downloadPairs = fetchHandler.enqueue(requests)
+            downloadPairs.forEach { downloadPair ->
+                if (downloadPair.second == Error.NONE) {
+                    val download = downloadPair.first
+                    when (download.status) {
+                        Status.ADDED -> {
+                            listenerCoordinator.mainListener.onAdded(download)
+                            logger.d("Added $download")
                         }
-                        val downloadPairs = fetchHandler.enqueue(requests)
-                        uiHandler.post {
-                            downloadPairs.forEach { downloadPair ->
-                                val download = downloadPair.first
-                                when (download.status) {
-                                    Status.ADDED -> {
-                                        listenerCoordinator.mainListener.onAdded(download)
-                                        logger.d("Added $download")
-                                    }
-                                    Status.QUEUED -> {
-                                        val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
-                                        downloadCopy.status = Status.ADDED
-                                        listenerCoordinator.mainListener.onAdded(downloadCopy)
-                                        logger.d("Added $download")
-                                        listenerCoordinator.mainListener.onQueued(download, false)
-                                        logger.d("Queued $download for download")
-                                    }
-                                    Status.COMPLETED -> {
-                                        listenerCoordinator.mainListener.onCompleted(download)
-                                        logger.d("Completed download $download")
-                                    }
-                                    else -> {
-
-                                    }
-                                }
-                            }
+                        Status.QUEUED -> {
+                            val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
+                            downloadCopy.status = Status.ADDED
+                            listenerCoordinator.mainListener.onAdded(downloadCopy)
+                            logger.d("Added $download")
+                            listenerCoordinator.mainListener.onQueued(download, false)
+                            logger.d("Queued $download for download")
                         }
-                        Flowable.just(downloadPairs.map { Pair(it.first.request, it.second) })
+                        Status.COMPLETED -> {
+                            listenerCoordinator.mainListener.onCompleted(download)
+                            logger.d("Completed download $download")
+                        }
+                        else -> {
+                        }
                     }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+                }
+            }
+            downloadPairs.map { Pair(it.first.request, it.second) }
         }
     }
 
-
     override fun pause(ids: List<Int>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(ids)
-                    .subscribeOn(scheduler)
-                    .flatMap { ids ->
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.pause(ids)
-                        uiHandler.post {
-                            downloads.forEach {
-                                logger.d("Paused download $it")
-                                listenerCoordinator.mainListener.onPaused(it)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.pause(ids)
+            downloads.forEach {
+                logger.d("Paused download $it")
+                listenerCoordinator.mainListener.onPaused(it)
+            }
+            downloads
         }
     }
 
     override fun pause(id: Int): Convertible<Download> {
         return pause(listOf(id))
                 .flowable
-                .subscribeOn(scheduler)
-                .flatMap {
+                .map {
                     if (it.isNotEmpty()) {
-                        Flowable.just(it.first())
+                        it.first()
                     } else {
                         throw FetchException(REQUEST_DOES_NOT_EXIST)
                     }
                 }
-                .observeOn(uiScheduler)
                 .toConvertible()
     }
 
     override fun pauseGroup(id: Int): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(id)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.pausedGroup(it)
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Paused download $download")
-                                listenerCoordinator.mainListener.onPaused(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.pausedGroup(id)
+            downloads.forEach { download ->
+                logger.d("Paused download $download")
+                listenerCoordinator.mainListener.onPaused(download)
+            }
+            downloads
         }
     }
 
     override fun freeze(): Convertible<Boolean> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Any())
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        fetchHandler.freeze()
-                        Flowable.just(true)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.freeze()
+            true
         }
     }
 
     override fun unfreeze(): Convertible<Boolean> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Any())
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        fetchHandler.unfreeze()
-                        Flowable.just(true)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.unfreeze()
+            true
         }
     }
 
     override fun resume(ids: List<Int>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(ids)
-                    .subscribeOn(scheduler)
-                    .flatMap { ids ->
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.resume(ids)
-                        uiHandler.post {
-                            downloads.forEach {
-                                logger.d("Queued download $it")
-                                listenerCoordinator.mainListener.onQueued(it, false)
-                                logger.d("Resumed download $it")
-                                listenerCoordinator.mainListener.onResumed(it)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.resume(ids)
+            downloads.forEach {
+                logger.d("Queued download $it")
+                listenerCoordinator.mainListener.onQueued(it, false)
+                logger.d("Resumed download $it")
+                listenerCoordinator.mainListener.onResumed(it)
+            }
+            downloads
         }
     }
 
     override fun resume(id: Int): Convertible<Download> {
         return resume(listOf(id))
                 .flowable
-                .subscribeOn(scheduler)
-                .flatMap {
+                .map {
                     if (it.isNotEmpty()) {
-                        Flowable.just(it.first())
+                        it.first()
                     } else {
                         throw FetchException(REQUEST_DOES_NOT_EXIST)
                     }
                 }
-                .observeOn(uiScheduler)
                 .toConvertible()
     }
 
     override fun resumeGroup(id: Int): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(id)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.resumeGroup(it)
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Queued download $download")
-                                listenerCoordinator.mainListener.onQueued(download, false)
-                                logger.d("Resumed download $download")
-                                listenerCoordinator.mainListener.onResumed(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.resumeGroup(id)
+            downloads.forEach { download ->
+                logger.d("Queued download $download")
+                listenerCoordinator.mainListener.onQueued(download, false)
+                logger.d("Resumed download $download")
+                listenerCoordinator.mainListener.onResumed(download)
+            }
+            downloads
         }
     }
 
     override fun remove(ids: List<Int>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(ids)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.remove(it)
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Removed download $download")
-                                listenerCoordinator.mainListener.onRemoved(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.remove(ids)
+            downloads.forEach { download ->
+                logger.d("Removed download $download")
+                listenerCoordinator.mainListener.onRemoved(download)
+            }
+            downloads
         }
     }
 
     override fun remove(id: Int): Convertible<Download> {
         return remove(listOf(id))
                 .flowable
-                .subscribeOn(scheduler)
-                .flatMap {
+                .map {
                     if (it.isNotEmpty()) {
-                        Flowable.just(it.first())
+                        it.first()
                     } else {
                         throw FetchException(REQUEST_DOES_NOT_EXIST)
                     }
                 }
-                .observeOn(uiScheduler)
                 .toConvertible()
     }
 
     override fun removeGroup(id: Int): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(id)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.removeGroup(it)
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Removed download $download")
-                                listenerCoordinator.mainListener.onRemoved(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.removeGroup(id)
+            downloads.forEach { download ->
+                logger.d("Removed download $download")
+                listenerCoordinator.mainListener.onRemoved(download)
+            }
+            downloads
         }
     }
 
     override fun removeAll(): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Any())
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.removeAll()
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Removed download $download")
-                                listenerCoordinator.mainListener.onRemoved(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.removeAll()
+            downloads.forEach { download ->
+                logger.d("Removed download $download")
+                listenerCoordinator.mainListener.onRemoved(download)
+            }
+            downloads
         }
     }
 
     override fun removeAllWithStatus(status: Status): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(status)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.removeAllWithStatus(it)
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Removed download $download")
-                                listenerCoordinator.mainListener.onRemoved(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.removeAllWithStatus(status)
+            downloads.forEach { download ->
+                logger.d("Removed download $download")
+                listenerCoordinator.mainListener.onRemoved(download)
+            }
+            downloads
         }
     }
 
     override fun removeAllInGroupWithStatus(id: Int, statuses: List<Status>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Pair(id, statuses))
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.removeAllInGroupWithStatus(it.first, it.second)
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Removed download $download")
-                                listenerCoordinator.mainListener.onRemoved(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.removeAllInGroupWithStatus(id, statuses)
+            downloads.forEach { download ->
+                logger.d("Removed download $download")
+                listenerCoordinator.mainListener.onRemoved(download)
+            }
+            downloads
         }
     }
 
     override fun delete(ids: List<Int>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(ids)
-                    .subscribeOn(scheduler)
-                    .flatMap { ids ->
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.delete(ids)
-                        uiHandler.post {
-                            downloads.forEach {
-                                logger.d("Deleted download $it")
-                                listenerCoordinator.mainListener.onDeleted(it)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.delete(ids)
+            downloads.forEach {
+                logger.d("Deleted download $it")
+                listenerCoordinator.mainListener.onDeleted(it)
+            }
+            downloads
         }
     }
 
     override fun delete(id: Int): Convertible<Download> {
         return delete(listOf(id))
                 .flowable
-                .subscribeOn(scheduler)
-                .flatMap {
+                .map {
                     if (it.isNotEmpty()) {
-                        Flowable.just(it.first())
+                        it.first()
                     } else {
-                        throw  FetchException(REQUEST_DOES_NOT_EXIST)
+                        throw FetchException(REQUEST_DOES_NOT_EXIST)
                     }
                 }
-                .observeOn(uiScheduler)
                 .toConvertible()
     }
 
     override fun deleteGroup(id: Int): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(id)
-                    .subscribeOn(scheduler)
-                    .flatMap { id ->
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.deleteGroup(id)
-                        uiHandler.post {
-                            downloads.forEach {
-                                logger.d("Deleted download $it")
-                                listenerCoordinator.mainListener.onDeleted(it)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.deleteGroup(id)
+            downloads.forEach {
+                logger.d("Deleted download $it")
+                listenerCoordinator.mainListener.onDeleted(it)
+            }
+            downloads
         }
     }
 
     override fun deleteAll(): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Any())
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.deleteAll()
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Deleted download $download")
-                                listenerCoordinator.mainListener.onDeleted(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.deleteAll()
+            downloads.forEach { download ->
+                logger.d("Deleted download $download")
+                listenerCoordinator.mainListener.onDeleted(download)
+            }
+            downloads
         }
     }
 
     override fun deleteAllWithStatus(status: Status): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(status)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.deleteAllWithStatus(it)
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Deleted download $download")
-                                listenerCoordinator.mainListener.onDeleted(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.deleteAllWithStatus(status)
+            downloads.forEach { download ->
+                logger.d("Deleted download $download")
+                listenerCoordinator.mainListener.onDeleted(download)
+            }
+            downloads
         }
     }
 
     override fun deleteAllInGroupWithStatus(id: Int, statuses: List<Status>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Pair(id, statuses))
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.deleteAllInGroupWithStatus(it.first, it.second)
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Deleted download $download")
-                                listenerCoordinator.mainListener.onDeleted(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.deleteAllInGroupWithStatus(id, statuses)
+            downloads.forEach { download ->
+                logger.d("Deleted download $download")
+                listenerCoordinator.mainListener.onDeleted(download)
+            }
+            downloads
         }
     }
 
     override fun cancel(ids: List<Int>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(ids)
-                    .subscribeOn(scheduler)
-                    .flatMap { ids ->
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.cancel(ids)
-                        uiHandler.post {
-                            downloads.forEach {
-                                logger.d("Cancelled download $it")
-                                listenerCoordinator.mainListener.onCancelled(it)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.cancel(ids)
+            downloads.forEach {
+                logger.d("Cancelled download $it")
+                listenerCoordinator.mainListener.onCancelled(it)
+            }
+            downloads
         }
     }
 
     override fun cancel(id: Int): Convertible<Download> {
         return cancel(listOf(id))
                 .flowable
-                .subscribeOn(scheduler)
-                .flatMap {
+                .map {
                     if (it.isNotEmpty()) {
-                        Flowable.just(it.first())
+                        it.first()
                     } else {
                         throw FetchException(REQUEST_DOES_NOT_EXIST)
                     }
                 }
-                .observeOn(uiScheduler)
                 .toConvertible()
     }
 
     override fun cancelGroup(id: Int): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(id)
-                    .subscribeOn(scheduler)
-                    .flatMap { id ->
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.cancelGroup(id)
-                        uiHandler.post {
-                            downloads.forEach {
-                                logger.d("Cancelled download $it")
-                                listenerCoordinator.mainListener.onCancelled(it)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.cancelGroup(id)
+            downloads.forEach {
+                logger.d("Cancelled download $it")
+                listenerCoordinator.mainListener.onCancelled(it)
+            }
+            downloads
         }
     }
 
     override fun cancelAll(): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Any())
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.cancelAll()
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                logger.d("Cancelled download $download")
-                                listenerCoordinator.mainListener.onCancelled(download)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.cancelAll()
+            downloads.forEach { download ->
+                logger.d("Cancelled download $download")
+                listenerCoordinator.mainListener.onCancelled(download)
+            }
+            downloads
         }
     }
 
     override fun retry(ids: List<Int>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(ids)
-                    .subscribeOn(scheduler)
-                    .flatMap { ids ->
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.retry(ids)
-                        uiHandler.post {
-                            downloads.forEach {
-                                logger.d("Queued $it for download")
-                                listenerCoordinator.mainListener.onQueued(it, false)
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.retry(ids)
+            downloads.forEach {
+                logger.d("Queued $it for download")
+                listenerCoordinator.mainListener.onQueued(it, false)
+            }
+            downloads
         }
     }
 
     override fun retry(id: Int): Convertible<Download> {
         return retry(listOf(id))
                 .flowable
-                .subscribeOn(scheduler)
-                .flatMap {
+                .map {
                     if (it.isNotEmpty()) {
-                        Flowable.just(it.first())
+                        it.first()
                     } else {
                         throw FetchException(REQUEST_DOES_NOT_EXIST)
                     }
                 }
-                .observeOn(uiScheduler)
                 .toConvertible()
     }
 
+    @Suppress("UNCHECKED_CAST")
     override fun resetAutoRetryAttempts(downloadId: Int, retryDownload: Boolean): Convertible<Download?> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(downloadId)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val download = fetchHandler.resetAutoRetryAttempts(downloadId, retryDownload)
-                        uiHandler.post {
-                            if (download != null && download.status == Status.QUEUED) {
-                                logger.d("Queued $download for download")
-                                listenerCoordinator.mainListener.onQueued(download, false)
-                            }
-                        }
-                        if (download != null) {
-                            Flowable.just(download)
-                        } else {
-                            throw FetchException(REQUEST_DOES_NOT_EXIST)
-                        }
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
-        }
+        return executeOnScheduler<Download> {
+            val download = fetchHandler.resetAutoRetryAttempts(downloadId, retryDownload)
+            if (download != null && download.status == Status.QUEUED) {
+                logger.d("Queued $download for download")
+                listenerCoordinator.mainListener.onQueued(download, false)
+            }
+            download ?: throw FetchException(REQUEST_DOES_NOT_EXIST)
+        } as Convertible<Download?>
     }
 
     override fun addListener(listener: FetchListener): RxFetch {
@@ -705,381 +491,195 @@ open class RxFetchImpl(override val namespace: String,
     }
 
     override fun updateRequest(requestId: Int, updatedRequest: Request, notifyListeners: Boolean): Convertible<Download> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Pair(requestId, updatedRequest))
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloadPair = fetchHandler.updateRequest(it.first, it.second)
-                        val download = downloadPair.first
-                        uiHandler.post {
-                            if (notifyListeners) {
-                                when (download.status) {
-                                    Status.COMPLETED -> {
-                                        listenerCoordinator.mainListener.onCompleted(download)
-                                    }
-                                    Status.FAILED -> {
-                                        listenerCoordinator.mainListener.onError(download, download.error, null)
-                                    }
-                                    Status.CANCELLED -> {
-                                        listenerCoordinator.mainListener.onCancelled(download)
-                                    }
-                                    Status.DELETED -> {
-                                        listenerCoordinator.mainListener.onDeleted(download)
-                                    }
-                                    Status.PAUSED -> {
-                                        listenerCoordinator.mainListener.onPaused(download)
-                                    }
-                                    Status.QUEUED -> {
-                                        if (!downloadPair.second) {
-                                            val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
-                                            downloadCopy.status = Status.ADDED
-                                            listenerCoordinator.mainListener.onAdded(downloadCopy)
-                                            logger.d("Added $download")
-                                        }
-                                        listenerCoordinator.mainListener.onQueued(download, false)
-                                    }
-                                    Status.REMOVED -> {
-                                        listenerCoordinator.mainListener.onRemoved(download)
-                                    }
-                                    Status.DOWNLOADING -> {
-                                    }
-                                    Status.ADDED -> {
-                                        listenerCoordinator.mainListener.onAdded(download)
-                                    }
-                                    Status.NONE -> {
-                                    }
-                                }
-                            }
-                        }
-                        Flowable.just(download)
+        return executeOnScheduler {
+            val downloadPair = fetchHandler.updateRequest(requestId, updatedRequest)
+            val download = downloadPair.first
+            if (notifyListeners) {
+                when (download.status) {
+                    Status.COMPLETED -> {
+                        listenerCoordinator.mainListener.onCompleted(download)
                     }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+                    Status.FAILED -> {
+                        listenerCoordinator.mainListener.onError(download, download.error, null)
+                    }
+                    Status.CANCELLED -> {
+                        listenerCoordinator.mainListener.onCancelled(download)
+                    }
+                    Status.DELETED -> {
+                        listenerCoordinator.mainListener.onDeleted(download)
+                    }
+                    Status.PAUSED -> {
+                        listenerCoordinator.mainListener.onPaused(download)
+                    }
+                    Status.QUEUED -> {
+                        if (!downloadPair.second) {
+                            val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
+                            downloadCopy.status = Status.ADDED
+                            listenerCoordinator.mainListener.onAdded(downloadCopy)
+                            logger.d("Added $download")
+                        }
+                        listenerCoordinator.mainListener.onQueued(download, false)
+                    }
+                    Status.REMOVED -> {
+                        listenerCoordinator.mainListener.onRemoved(download)
+                    }
+                    Status.DOWNLOADING -> {
+                    }
+                    Status.ADDED -> {
+                        listenerCoordinator.mainListener.onAdded(download)
+                    }
+                    Status.NONE -> {
+                    }
+                }
+            }
+            download
         }
     }
 
     override fun renameCompletedDownloadFile(id: Int, newFileName: String): Convertible<Download> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Pair(id, newFileName))
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val download = fetchHandler.renameCompletedDownloadFile(it.first, it.second)
-                        Flowable.just(download)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.renameCompletedDownloadFile(id, newFileName)
         }
     }
 
     override fun replaceExtras(id: Int, extras: Extras): Convertible<Download> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Pair(id, extras))
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val download = fetchHandler.replaceExtras(it.first, it.second)
-                        Flowable.just(download)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.replaceExtras(id, extras)
         }
     }
 
     override fun getDownloads(): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Any())
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.getDownloads()
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getDownloads()
         }
     }
 
     override fun getDownloads(idList: List<Int>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(idList)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.getDownloads(idList)
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getDownloads(idList)
         }
     }
 
+    @Suppress("UNCHECKED_CAST")
     override fun getDownload(id: Int): Convertible<Download?> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(id)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val download = fetchHandler.getDownload(id)
-                        if (download != null) {
-                            Flowable.just(download)
-                        } else {
-                            throw FetchException(REQUEST_DOES_NOT_EXIST)
-                        }
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
-        }
+        return executeOnScheduler<Download> {
+            fetchHandler.getDownload(id) ?: throw FetchException(REQUEST_DOES_NOT_EXIST)
+        } as Convertible<Download?>
     }
 
     override fun getDownloadsInGroup(groupId: Int): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(groupId)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.getDownloadsInGroup(groupId)
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getDownloadsInGroup(groupId)
         }
     }
 
     override fun getDownloadsWithStatus(status: Status): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(status)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.getDownloadsWithStatus(status)
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getDownloadsWithStatus(status)
         }
     }
 
     override fun getDownloadsInGroupWithStatus(groupId: Int, status: List<Status>): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(status)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.getDownloadsInGroupWithStatus(groupId, status)
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getDownloadsInGroupWithStatus(groupId, status)
         }
     }
 
     override fun getDownloadsByRequestIdentifier(identifier: Long): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(identifier)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.getDownloadsByRequestIdentifier(identifier)
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getDownloadsByRequestIdentifier(identifier)
         }
     }
 
     override fun getFetchGroup(group: Int): Convertible<FetchGroup> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(group)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val fetchGroup = fetchHandler.getFetchGroup(group)
-                        Flowable.just(fetchGroup)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getFetchGroup(group)
         }
     }
 
     override fun getAllGroupIds(): Convertible<List<Int>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Any())
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val fetchGroupIdList = fetchHandler.getAllGroupIds()
-                        Flowable.just(fetchGroupIdList)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getAllGroupIds()
         }
     }
 
     override fun getDownloadsByTag(tag: String): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(tag)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.getDownloadsByTag(it)
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getDownloadsByTag(tag)
         }
     }
 
     override fun addCompletedDownload(completedDownload: CompletedDownload, alertListeners: Boolean): Convertible<Download> {
         return addCompletedDownloads(listOf(completedDownload), alertListeners)
                 .flowable
-                .subscribeOn(scheduler)
-                .flatMap {
+                .map {
                     if (it.isNotEmpty()) {
-                        Flowable.just(it.first())
+                        it.first()
                     } else {
                         throw FetchException(FAILED_TO_ADD_COMPLETED_DOWNLOAD)
                     }
                 }
-                .observeOn(uiScheduler)
                 .toConvertible()
     }
 
     override fun addCompletedDownloads(completedDownloads: List<CompletedDownload>, alertListeners: Boolean): Convertible<List<Download>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(completedDownloads)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloads = fetchHandler.enqueueCompletedDownloads(completedDownloads)
-                        uiHandler.post {
-                            downloads.forEach { download ->
-                                if (alertListeners) {
-                                    listenerCoordinator.mainListener.onCompleted(download)
-                                }
-                                logger.d("Added CompletedDownload $download")
-                            }
-                        }
-                        Flowable.just(downloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            val downloads = fetchHandler.enqueueCompletedDownloads(completedDownloads)
+            downloads.forEach { download ->
+                if (alertListeners) {
+                    listenerCoordinator.mainListener.onCompleted(download)
+                }
+                logger.d("Added CompletedDownload $download")
+            }
+            downloads
         }
     }
 
     override fun getDownloadBlocks(downloadId: Int): Convertible<List<DownloadBlock>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(downloadId)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val downloadBlocksList = fetchHandler.getDownloadBlocks(downloadId)
-                        Flowable.just(downloadBlocksList)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.getDownloadBlocks(downloadId)
         }
     }
 
     override fun hasActiveDownloads(includeAddedDownloads: Boolean): Convertible<Boolean> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(includeAddedDownloads)
-                    .subscribeOn(scheduler)
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val hasActiveDownloads = fetchHandler.hasActiveDownloads(it)
-                        Flowable.just(hasActiveDownloads)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler {
+            fetchHandler.hasActiveDownloads(includeAddedDownloads)
         }
     }
 
     override fun getContentLengthForRequest(request: Request, fromServer: Boolean): Convertible<Long> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Pair(request, fromServer))
-                    .subscribeOn(AndroidSchedulers.from(handlerWrapper.getWorkTaskLooper()))
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val contentLength = fetchHandler.getContentLengthForRequest(it.first, it.second)
-                        Flowable.just(contentLength)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler(useWorkerScheduler = true) {
+            fetchHandler.getContentLengthForRequest(request, fromServer)
         }
     }
 
     override fun getContentLengthForRequests(requests: List<Request>, fromServer: Boolean): Convertible<Pair<List<Pair<Request, Long>>, List<Pair<Request, Error>>>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Pair(requests, fromServer))
-                    .subscribeOn(AndroidSchedulers.from(handlerWrapper.getWorkTaskLooper()))
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val results = mutableListOf<Pair<Request, Long>>()
-                        val results2 = mutableListOf<Pair<Request, Error>>()
-                        for (request in requests) {
-                            try {
-                                results.add(Pair(request, fetchHandler.getContentLengthForRequest(request, fromServer)))
-                            } catch (e: Exception) {
-                                logger.e("RxFetch with namespace $namespace error", e)
-                                val error = getErrorFromMessage(e.message)
-                                error.throwable = e
-                                results2.add(Pair(request, error))
-                            }
-                        }
-                        Flowable.just(Pair(results as List<Pair<Request, Long>>, results2 as List<Pair<Request, Error>>))
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler(useWorkerScheduler = true) {
+            val results = mutableListOf<Pair<Request, Long>>()
+            val results2 = mutableListOf<Pair<Request, Error>>()
+            for (request in requests) {
+                try {
+                    results.add(Pair(request, fetchHandler.getContentLengthForRequest(request, fromServer)))
+                } catch (e: Exception) {
+                    logger.e("RxFetch with namespace $namespace error", e)
+                    val error = getErrorFromMessage(e.message)
+                    error.throwable = e
+                    results2.add(Pair(request, error))
+                }
+            }
+            Pair(results as List<Pair<Request, Long>>, results2 as List<Pair<Request, Error>>)
         }
     }
 
     override fun getServerResponse(url: String, headers: Map<String, String>?): Convertible<Downloader.Response> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(Pair(url, headers))
-                    .subscribeOn(AndroidSchedulers.from(handlerWrapper.getWorkTaskLooper()))
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val contentLength = fetchHandler.getServerResponse(url, headers)
-                        Flowable.just(contentLength)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler(useWorkerScheduler = true) {
+            fetchHandler.getServerResponse(url, headers)
         }
     }
 
     override fun getFetchFileServerCatalog(request: Request): Convertible<List<FileResource>> {
-        return synchronized(lock) {
-            throwExceptionIfClosed()
-            Flowable.just(request)
-                    .subscribeOn(AndroidSchedulers.from(handlerWrapper.getWorkTaskLooper()))
-                    .flatMap {
-                        throwExceptionIfClosed()
-                        val catalogList = fetchHandler.getFetchFileServerCatalog(request)
-                        Flowable.just(catalogList)
-                    }
-                    .observeOn(uiScheduler)
-                    .toConvertible()
+        return executeOnScheduler(useWorkerScheduler = true) {
+            fetchHandler.getFetchFileServerCatalog(request)
         }
     }
 
@@ -1123,6 +723,9 @@ open class RxFetchImpl(override val namespace: String,
             }
             closed = true
             logger.d("$namespace closing/shutting down")
+            synchronized(activeDownloadsSet) {
+                activeDownloadsSet.clear()
+            }
             handlerWrapper.removeCallbacks(activeDownloadsRunnable)
             handlerWrapper.post {
                 try {
@@ -1173,7 +776,9 @@ open class RxFetchImpl(override val namespace: String,
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
-                activeDownloadsSet.add(ActiveDownloadInfo(fetchObserver, includeAddedDownloads))
+                synchronized(activeDownloadsSet) {
+                    activeDownloadsSet.add(ActiveDownloadInfo(fetchObserver, includeAddedDownloads))
+                }
             }
             return this
         }
@@ -1183,13 +788,15 @@ open class RxFetchImpl(override val namespace: String,
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
-                val iterator = activeDownloadsSet.iterator()
-                while (iterator.hasNext()) {
-                    val activeDownloadInfo = iterator.next()
-                    if (activeDownloadInfo.fetchObserver == fetchObserver) {
-                        iterator.remove()
-                        logger.d("Removed ActiveDownload FetchObserver $fetchObserver")
-                        break
+                synchronized(activeDownloadsSet) {
+                    val iterator = activeDownloadsSet.iterator()
+                    while (iterator.hasNext()) {
+                        val activeDownloadInfo = iterator.next()
+                        if (activeDownloadInfo.fetchObserver == fetchObserver) {
+                            iterator.remove()
+                            logger.d("Removed ActiveDownload FetchObserver $fetchObserver")
+                            break
+                        }
                     }
                 }
             }

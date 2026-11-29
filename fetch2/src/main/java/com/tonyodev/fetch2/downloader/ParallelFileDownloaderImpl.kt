@@ -14,6 +14,7 @@ import com.tonyodev.fetch2core.*
 import java.io.*
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 
 class ParallelFileDownloaderImpl(private val initialDownload: Download,
@@ -92,6 +93,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
 
     override fun run() {
         var openingResponse: Downloader.Response? = null
+        var openingResponseClosed = false
         try {
             downloaded = initialDownload.downloaded
             total = initialDownload.total
@@ -116,6 +118,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     totalDownloadBlocks = fileSlices.size
                     try {
                         downloader.disconnect(openingResponse)
+                        openingResponseClosed = true
                     } catch (e: Exception) {
                         logger.e("FileDownloader", e)
                     }
@@ -172,6 +175,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                         download = downloadInfo,
                         etaInMilliSeconds = downloadInfo.etaInMilliSeconds,
                         downloadedBytesPerSecond = downloadInfo.downloadedBytesPerSecond)
+                throw FetchException(DOWNLOAD_INCOMPLETE)
             } else if (!interrupted && !terminated && isDownloadComplete()) {
                 if (!totalUnknown) {
                     var fileSlicesTotal = 0L
@@ -263,24 +267,27 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                 }
             }
         } finally {
+            terminated = true
             try {
-                executorService?.shutdown()
+                executorService?.shutdownNow()
+                executorService?.awaitTermination(5, TimeUnit.SECONDS)
             } catch (e: Exception) {
                 logger.e("FileDownloader", e)
             }
             try {
-                outputResourceWrapper?.close()
+                synchronized(lock) {
+                    outputResourceWrapper?.close()
+                }
             } catch (e: Exception) {
                 logger.e("FileDownloader", e)
             }
-            if (openingResponse != null) {
+            if (openingResponse != null && !openingResponseClosed) {
                 try {
                     downloader.disconnect(openingResponse)
                 } catch (e: Exception) {
                     logger.e("FileDownloader", e)
                 }
             }
-            terminated = true
         }
     }
 
@@ -298,12 +305,12 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             var counterBytes = 0L
             val fileSlices = mutableListOf<FileSlice>()
             for (position in 1..fileSliceInfo.slicingCount) {
-                if (!interrupted && !terminated) {
+                if (!interrupted && !terminated && counterBytes < total) {
                     val startBytes = counterBytes
                     val endBytes = if (fileSliceInfo.slicingCount == position) {
                         total
                     } else {
-                        counterBytes + fileSliceInfo.bytesPerFileSlice
+                        minOf(counterBytes + fileSliceInfo.bytesPerFileSlice, total)
                     }
                     counterBytes = endBytes
                     val fileSlice = FileSlice(
@@ -428,7 +435,8 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     downloadBlock.downloadedBytes = fileSlice.downloaded
                     downloadBlock.startByte = fileSlice.startBytes
                     downloadBlock.endByte = fileSlice.endBytes
-                    val downloadRequest = getRequestForDownload(download = downloadInfo, rangeStart = fileSlice.startBytes + fileSlice.downloaded, rangeEnd = fileSlice.endBytes, segment = fileSlice.position + 1)
+                    val rangeEnd = if (fileSlice.endBytes > 0L) fileSlice.endBytes - 1L else -1L
+                    val downloadRequest = getRequestForDownload(download = downloadInfo, rangeStart = fileSlice.startBytes + fileSlice.downloaded, rangeEnd = rangeEnd, segment = fileSlice.position + 1)
                     var downloadResponse: Downloader.Response? = null
                     var saveRandomAccessFile: RandomAccessFile? = null
                     try {
@@ -535,7 +543,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
     private val interruptMonitor = object : InterruptMonitor {
         override val isInterrupted: Boolean
             get() {
-                return interrupted
+                return interrupted || terminated
             }
     }
 

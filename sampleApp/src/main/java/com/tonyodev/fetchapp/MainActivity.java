@@ -93,7 +93,6 @@ public class MainActivity extends AppCompatActivity {
         rxFetch.deleteAll();
         rxFetch.close();
         new FetchFileServer.Builder(this)
-                .setFileServerDatabaseName(FileServerActivity.FETCH_NAMESPACE)
                 .setClearDatabaseOnShutdown(true)
                 .build()
                 .shutDown(false);

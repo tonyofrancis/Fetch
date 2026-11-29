@@ -47,6 +47,7 @@ open class CompletedDownload : Parcelable, Serializable {
         if (url != other.url) return false
         if (file != other.file) return false
         if (group != other.group) return false
+        if (fileByteSize != other.fileByteSize) return false
         if (headers != other.headers) return false
         if (tag != other.tag) return false
         if (identifier != other.identifier) return false
@@ -59,6 +60,7 @@ open class CompletedDownload : Parcelable, Serializable {
         var result = url.hashCode()
         result = 31 * result + file.hashCode()
         result = 31 * result + group
+        result = 31 * result + fileByteSize.hashCode()
         result = 31 * result + headers.hashCode()
         result = 31 * result + (tag?.hashCode() ?: 0)
         result = 31 * result + identifier.hashCode()
@@ -69,8 +71,8 @@ open class CompletedDownload : Parcelable, Serializable {
 
     override fun toString(): String {
         return "CompletedDownload(url='$url', file='$file', groupId=$group, " +
-                "headers=$headers, tag=$tag, identifier=$identifier, created=$created, " +
-                "extras=$extras)"
+                "fileByteSize=$fileByteSize, headers=$headers, tag=$tag, identifier=$identifier, " +
+                "created=$created, extras=$extras)"
     }
 
     override fun writeToParcel(dest: Parcel, flags: Int) {

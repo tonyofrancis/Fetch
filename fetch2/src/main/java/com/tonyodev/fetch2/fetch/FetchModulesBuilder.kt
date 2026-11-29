@@ -9,6 +9,7 @@ import com.tonyodev.fetch2.downloader.DownloadManager
 import com.tonyodev.fetch2.downloader.DownloadManagerCoordinator
 import com.tonyodev.fetch2.downloader.DownloadManagerImpl
 import com.tonyodev.fetch2.helper.DownloadInfoUpdater
+import com.tonyodev.fetch2.helper.PriorityBackoffResetCallback
 import com.tonyodev.fetch2.helper.PriorityListProcessor
 import com.tonyodev.fetch2.helper.PriorityListProcessorImpl
 import com.tonyodev.fetch2.provider.DownloadProvider
@@ -16,9 +17,8 @@ import com.tonyodev.fetch2.provider.GroupInfoProvider
 import com.tonyodev.fetch2.provider.NetworkInfoProvider
 import com.tonyodev.fetch2.util.deleteAllInFolderForId
 import com.tonyodev.fetch2.util.getRequestForDownload
-import com.tonyodev.fetch2core.DefaultStorageResolver
 import com.tonyodev.fetch2core.HandlerWrapper
-import com.tonyodev.fetch2core.getFileTempDir
+import java.lang.ref.WeakReference
 
 object FetchModulesBuilder {
 
@@ -28,11 +28,8 @@ object FetchModulesBuilder {
 
     fun buildModulesFromPrefs(fetchConfiguration: FetchConfiguration): Modules {
         return synchronized(lock) {
-            val holder = holderMap[fetchConfiguration.namespace]
-            val modules = if (holder != null) {
-                Modules(fetchConfiguration, holder.handlerWrapper, holder.fetchDatabaseManagerWrapper, holder.downloadProvider,
-                        holder.groupInfoProvider, holder.uiHandler, holder.downloadManagerCoordinator, holder.listenerCoordinator)
-            } else {
+            val existingHolder = holderMap[fetchConfiguration.namespace]
+            val holder = existingHolder ?: run {
                 val newHandlerWrapper = HandlerWrapper(fetchConfiguration.namespace, fetchConfiguration.backgroundHandler)
                 val liveSettings = LiveSettings(fetchConfiguration.namespace)
                 val newDatabaseManager = fetchConfiguration.fetchDatabaseManager
@@ -43,19 +40,36 @@ object FetchModulesBuilder {
                                 migrations = DownloadDatabase.getMigrations(),
                                 liveSettings = liveSettings,
                                 fileExistChecksEnabled = fetchConfiguration.fileExistChecksEnabled,
-                                defaultStorageResolver = DefaultStorageResolver(fetchConfiguration.appContext,
-                                        getFileTempDir(fetchConfiguration.appContext)))
+                                defaultStorageResolver = fetchConfiguration.storageResolver)
                 val databaseManagerWrapper = FetchDatabaseManagerWrapper(newDatabaseManager)
                 val downloadProvider = DownloadProvider(databaseManagerWrapper)
                 val downloadManagerCoordinator = DownloadManagerCoordinator(fetchConfiguration.namespace)
                 val groupInfoProvider = GroupInfoProvider(fetchConfiguration.namespace, downloadProvider)
                 val listenerCoordinator = ListenerCoordinator(fetchConfiguration.namespace, groupInfoProvider, downloadProvider, mainUIHandler)
-                val newModules = Modules(fetchConfiguration, newHandlerWrapper, databaseManagerWrapper, downloadProvider, groupInfoProvider, mainUIHandler,
-                        downloadManagerCoordinator, listenerCoordinator)
-                holderMap[fetchConfiguration.namespace] = Holder(newHandlerWrapper, databaseManagerWrapper, downloadProvider, groupInfoProvider, mainUIHandler,
-                        downloadManagerCoordinator, listenerCoordinator, newModules.networkInfoProvider)
-                newModules
+                val networkInfoProvider = NetworkInfoProvider(fetchConfiguration.appContext, fetchConfiguration.internetCheckUrl)
+                val createdHolder = Holder(
+                        handlerWrapper = newHandlerWrapper,
+                        fetchDatabaseManagerWrapper = databaseManagerWrapper,
+                        downloadProvider = downloadProvider,
+                        groupInfoProvider = groupInfoProvider,
+                        uiHandler = mainUIHandler,
+                        downloadManagerCoordinator = downloadManagerCoordinator,
+                        listenerCoordinator = listenerCoordinator,
+                        networkInfoProvider = networkInfoProvider)
+                holderMap[fetchConfiguration.namespace] = createdHolder
+                createdHolder
             }
+            val modules = Modules(
+                    fetchConfiguration = fetchConfiguration,
+                    handlerWrapper = holder.handlerWrapper,
+                    fetchDatabaseManagerWrapper = holder.fetchDatabaseManagerWrapper,
+                    downloadProvider = holder.downloadProvider,
+                    groupInfoProvider = holder.groupInfoProvider,
+                    uiHandler = holder.uiHandler,
+                    downloadManagerCoordinator = holder.downloadManagerCoordinator,
+                    listenerCoordinator = holder.listenerCoordinator,
+                    networkInfoProvider = holder.networkInfoProvider,
+                    backoffResetCallbacks = holder.backoffResetCallbacks)
             modules.handlerWrapper.incrementUsageCounter()
             modules
         }
@@ -69,10 +83,14 @@ object FetchModulesBuilder {
                 if (holder.handlerWrapper.usageCount() == 0) {
                     holder.handlerWrapper.close()
                     holder.listenerCoordinator.clearAll()
+                    holder.listenerCoordinator.close()
                     holder.groupInfoProvider.clear()
                     holder.fetchDatabaseManagerWrapper.close()
                     holder.downloadManagerCoordinator.clearAll()
                     holder.networkInfoProvider.unregisterAllNetworkChangeListeners()
+                    synchronized(holder.backoffResetCallbacks) {
+                        holder.backoffResetCallbacks.clear()
+                    }
                     holderMap.remove(namespace)
                 }
             }
@@ -86,24 +104,44 @@ object FetchModulesBuilder {
                       val uiHandler: Handler,
                       val downloadManagerCoordinator: DownloadManagerCoordinator,
                       val listenerCoordinator: ListenerCoordinator,
-                      val networkInfoProvider: NetworkInfoProvider)
+                      val networkInfoProvider: NetworkInfoProvider,
+                      val backoffResetCallbacks: MutableList<WeakReference<PriorityBackoffResetCallback>> = mutableListOf())
 
-    class Modules(val fetchConfiguration: FetchConfiguration,
+    class Modules @JvmOverloads constructor(val fetchConfiguration: FetchConfiguration,
                   val handlerWrapper: HandlerWrapper,
                   val fetchDatabaseManagerWrapper: FetchDatabaseManagerWrapper,
                   downloadProvider: DownloadProvider,
                   groupInfoProvider: GroupInfoProvider,
                   val uiHandler: Handler,
                   downloadManagerCoordinator: DownloadManagerCoordinator,
-                  val listenerCoordinator: ListenerCoordinator) {
+                  val listenerCoordinator: ListenerCoordinator,
+                  val networkInfoProvider: NetworkInfoProvider = NetworkInfoProvider(fetchConfiguration.appContext, fetchConfiguration.internetCheckUrl),
+                  backoffResetCallbacks: MutableList<WeakReference<PriorityBackoffResetCallback>> = mutableListOf()) {
 
         private val downloadManager: DownloadManager
         private val priorityListProcessor: PriorityListProcessor<Download>
         private val downloadInfoUpdater = DownloadInfoUpdater(fetchDatabaseManagerWrapper)
-        val networkInfoProvider = NetworkInfoProvider(fetchConfiguration.appContext, fetchConfiguration.internetCheckUrl)
         val fetchHandler: FetchHandler
 
         init {
+            val namespaceBackoffDispatcher = object : PriorityBackoffResetCallback {
+                override fun onResetBackoffTime(namespace: String?) {
+                    val liveCallbacks = synchronized(backoffResetCallbacks) {
+                        val iterator = backoffResetCallbacks.iterator()
+                        val list = mutableListOf<PriorityBackoffResetCallback>()
+                        while (iterator.hasNext()) {
+                            val callback = iterator.next().get()
+                            if (callback == null) {
+                                iterator.remove()
+                            } else {
+                                list.add(callback)
+                            }
+                        }
+                        list
+                    }
+                    liveCallbacks.forEach { it.onResetBackoffTime(namespace) }
+                }
+            }
             downloadManager = DownloadManagerImpl(
                     httpDownloader = fetchConfiguration.httpDownloader,
                     concurrentLimit = fetchConfiguration.concurrentLimit,
@@ -132,7 +170,11 @@ object FetchModulesBuilder {
                     downloadConcurrentLimit = fetchConfiguration.concurrentLimit,
                     namespace = fetchConfiguration.namespace,
                     prioritySort = fetchConfiguration.prioritySort)
-            downloadManager.priorityBackoffResetCallback = priorityListProcessor
+            synchronized(backoffResetCallbacks) {
+                backoffResetCallbacks.add(WeakReference(priorityListProcessor))
+            }
+            priorityListProcessor.namespaceBackoffResetCallback = namespaceBackoffDispatcher
+            downloadManager.priorityBackoffResetCallback = namespaceBackoffDispatcher
             priorityListProcessor.globalNetworkType = fetchConfiguration.globalNetworkType
             fetchHandler = fetchConfiguration.fetchHandler ?: FetchHandlerImpl(
                     namespace = fetchConfiguration.namespace,

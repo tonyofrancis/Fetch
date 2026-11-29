@@ -39,12 +39,11 @@ open class FetchImpl(override val namespace: String,
             val hasActiveDownloads = fetchHandler.hasActiveDownloads(false)
             uiHandler.post {
                 if (!isClosed) {
-                    val iterator = activeDownloadsSet.iterator()
-                    var activeDownloadInfo: ActiveDownloadInfo
-                    var hasActive: Boolean
-                    while (iterator.hasNext()) {
-                        activeDownloadInfo = iterator.next()
-                        hasActive = if (activeDownloadInfo.includeAddedDownloads) hasActiveDownloadsAdded else hasActiveDownloads
+                    val snapshot = synchronized(activeDownloadsSet) {
+                        activeDownloadsSet.toList()
+                    }
+                    for (activeDownloadInfo in snapshot) {
+                        val hasActive = if (activeDownloadInfo.includeAddedDownloads) hasActiveDownloadsAdded else hasActiveDownloads
                         activeDownloadInfo.fetchObserver.onChanged(hasActive, Reason.REPORTING)
                     }
                 }
@@ -1229,6 +1228,9 @@ open class FetchImpl(override val namespace: String,
             }
             closed = true
             logger.d("$namespace closing/shutting down")
+            synchronized(activeDownloadsSet) {
+                activeDownloadsSet.clear()
+            }
             handlerWrapper.removeCallbacks(activeDownloadsRunnable)
             handlerWrapper.post {
                 try {
@@ -1259,7 +1261,9 @@ open class FetchImpl(override val namespace: String,
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
-                activeDownloadsSet.add(ActiveDownloadInfo(fetchObserver, includeAddedDownloads))
+                synchronized(activeDownloadsSet) {
+                    activeDownloadsSet.add(ActiveDownloadInfo(fetchObserver, includeAddedDownloads))
+                }
             }
             return this
         }
@@ -1269,13 +1273,15 @@ open class FetchImpl(override val namespace: String,
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
-                val iterator = activeDownloadsSet.iterator()
-                while (iterator.hasNext()) {
-                    val activeDownloadInfo = iterator.next()
-                    if (activeDownloadInfo.fetchObserver == fetchObserver) {
-                        iterator.remove()
-                        logger.d("Removed ActiveDownload FetchObserver $fetchObserver")
-                        break
+                synchronized(activeDownloadsSet) {
+                    val iterator = activeDownloadsSet.iterator()
+                    while (iterator.hasNext()) {
+                        val activeDownloadInfo = iterator.next()
+                        if (activeDownloadInfo.fetchObserver == fetchObserver) {
+                            iterator.remove()
+                            logger.d("Removed ActiveDownload FetchObserver $fetchObserver")
+                            break
+                        }
                     }
                 }
             }

@@ -45,6 +45,8 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
     private var totalUnknown = false
     @Volatile
     private var downloaded: Long = 0
+    @Volatile
+    private var responseSuccessful = false
     private var estimatedTimeRemainingInMilliseconds: Long = -1
     private val downloadInfo by lazy { initialDownload.toDownloadInfo(delegate!!.getNewDownloadInfoInstance()) }
     private var averageDownloadedBytesPerSecond = 0.0
@@ -81,10 +83,11 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 }
                 val isResponseSuccessful = response?.isSuccessful ?: false
                 if (!interrupted && !terminated && response != null && isResponseSuccessful) {
-                    downloaded = if (response.code == HttpURLConnection.HTTP_PARTIAL || response.acceptsRanges) {
+                    responseSuccessful = true
+                    downloaded = if (response.code == HttpURLConnection.HTTP_PARTIAL) {
                         initialDownload.downloaded
                     } else {
-                        0
+                        0L
                     }
                     total = response.contentLength
                     val seekPosition = if (response.code == HttpURLConnection.HTTP_PARTIAL) {
@@ -145,6 +148,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                             download = downloadInfo,
                             etaInMilliSeconds = downloadInfo.etaInMilliSeconds,
                             downloadedBytesPerSecond = downloadInfo.downloadedBytesPerSecond)
+                    throw FetchException(DOWNLOAD_INCOMPLETE)
                 }
             } else if (isDownloadComplete() && response != null) {
                 verifyDownloadCompletion(response)
@@ -209,7 +213,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
     }
 
     private fun isDownloadComplete(): Boolean {
-        return ((downloaded > 0 && total > 0) || totalUnknown) && (downloaded >= total)
+        return ((downloaded > 0 && total > 0) || (responseSuccessful && total == 0L && downloaded == 0L) || totalUnknown) && (downloaded >= total)
     }
 
     private fun setIsTotalUnknown(response: Downloader.Response) {
@@ -354,7 +358,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
     private val interruptMonitor = object : InterruptMonitor {
         override val isInterrupted: Boolean
             get() {
-                return interrupted
+                return interrupted || terminated
             }
     }
 

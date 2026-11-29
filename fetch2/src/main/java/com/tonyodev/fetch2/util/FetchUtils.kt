@@ -171,25 +171,24 @@ fun getSavedDownloadedInfo(id: Int, position: Int, fileTempDir: String): Long {
 }
 
 fun getFileSliceInfo(fileSliceSize: Int, totalBytes: Long): FileSliceInfo {
+    if (totalBytes <= 1L) {
+        return FileSliceInfo(1, totalBytes)
+    }
     return if (fileSliceSize == DEFAULT_FILE_SLICE_NO_LIMIT_SET) {
-        val fileSizeInMb = totalBytes.toFloat() / 1024F * 1024F
-        val fileSizeInGb = totalBytes.toFloat() / 1024F * 1024F * 1024F
-        when {
-            fileSizeInGb >= 1F -> {
-                val slices = 6
-                val bytesPerSlice = ceil((totalBytes.toFloat() / slices.toFloat())).toLong()
-                FileSliceInfo(slices, bytesPerSlice)
-            }
-            fileSizeInMb >= 1F -> {
-                val slices = 4
-                val bytesPerSlice = ceil((totalBytes.toFloat() / slices.toFloat())).toLong()
-                FileSliceInfo(slices, bytesPerSlice)
-            }
-            else -> FileSliceInfo(2, totalBytes)
+        val fileSizeInMb = totalBytes.toDouble() / (1024.0 * 1024.0)
+        val fileSizeInGb = totalBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        val slices = when {
+            fileSizeInGb >= 1.0 -> 6
+            fileSizeInMb >= 1.0 -> 4
+            else -> 2
         }
+        val effectiveSlices = minOf(slices.toLong(), totalBytes).toInt()
+        val bytesPerSlice = ceil(totalBytes.toDouble() / effectiveSlices.toDouble()).toLong()
+        FileSliceInfo(effectiveSlices, bytesPerSlice)
     } else {
-        val bytesPerSlice = ceil((totalBytes.toFloat() / fileSliceSize.toFloat())).toLong()
-        return FileSliceInfo(fileSliceSize, bytesPerSlice)
+        val effectiveSlices = minOf(maxOf(fileSliceSize, 1).toLong(), totalBytes).toInt()
+        val bytesPerSlice = ceil(totalBytes.toDouble() / effectiveSlices.toDouble()).toLong()
+        FileSliceInfo(effectiveSlices, bytesPerSlice)
     }
 }
 
@@ -198,21 +197,21 @@ fun awaitFinishOrTimeout(allowTimeInMilliseconds: Long, fetchHandler: FetchHandl
         throw FetchException(AWAIT_CALL_ON_UI_THREAD)
     }
     var hasAllowedTimeExpired = false
-    val indefinite = allowTimeInMilliseconds == 0L
+    val indefinite = allowTimeInMilliseconds <= 0L
     val sleepTime = when {
-        indefinite -> 5000
-        allowTimeInMilliseconds < 1000 -> allowTimeInMilliseconds
-        else -> 1000
+        indefinite -> 1000L
+        allowTimeInMilliseconds < 1000L -> allowTimeInMilliseconds
+        else -> 1000L
     }
     val timeStarted = System.currentTimeMillis()
     var pendingCount = fetchHandler.getPendingCount()
-    while (indefinite || (pendingCount > 0 && !hasAllowedTimeExpired)) {
+    while (pendingCount > 0 && (indefinite || !hasAllowedTimeExpired)) {
         try {
             Thread.sleep(sleepTime)
         } catch (_: Exception) {
 
         }
-        hasAllowedTimeExpired = if (allowTimeInMilliseconds == -1L) {
+        hasAllowedTimeExpired = if (indefinite) {
             false
         } else {
             hasAllowedTimeExpired(timeStarted, System.currentTimeMillis(), allowTimeInMilliseconds)

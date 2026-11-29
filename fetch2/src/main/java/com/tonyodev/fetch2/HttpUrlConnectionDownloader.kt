@@ -69,14 +69,21 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         client.connect()
         var responseHeaders = getCleanedHeaders(client.headerFields)
         var code = client.responseCode
-        if ((code == HttpURLConnection.HTTP_MOVED_TEMP
+        var redirectCount = 0
+        while (connectionPrefs.followsRedirect
+                && redirectCount < MAX_REDIRECTS
+                && (code == HttpURLConnection.HTTP_MOVED_TEMP
                         || code == HttpURLConnection.HTTP_MOVED_PERM
-                        || code == HttpURLConnection.HTTP_SEE_OTHER) && getHeaderValue(responseHeaders, "Location") != null) {
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == HTTP_TEMP_REDIRECT
+                        || code == HTTP_PERM_REDIRECT)) {
+            val location = getHeaderValue(responseHeaders, "Location") ?: break
+            redirectCount += 1
             try {
                 client.disconnect()
             } catch (_: Exception) {
             }
-            httpUrl = URL(getHeaderValue(responseHeaders, "Location") ?: "")
+            httpUrl = URL(httpUrl, location)
             client = httpUrl.openConnection() as HttpURLConnection
             onPreClientExecute(client, request)
             if (client.getRequestProperty("Referer") == null) {
@@ -110,7 +117,7 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
                 byteStream = null,
                 request = request,
                 hash = hash,
-                responseHeaders = client.headerFields,
+                responseHeaders = responseHeaders,
                 acceptsRanges = acceptsRanges,
                 errorResponse = errorResponseString))
 
@@ -134,9 +141,8 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
     }
 
     override fun disconnect(response: Downloader.Response) {
-        if (connections.contains(response)) {
-            val client = connections[response]
-            connections.remove(response)
+        val client = connections.remove(response)
+        if (client != null) {
             disconnectClient(client)
         }
     }
@@ -146,10 +152,12 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
     }
 
     override fun close() {
-        connections.entries.forEach {
-            disconnectClient(it.value)
+        synchronized(connections) {
+            connections.entries.forEach {
+                disconnectClient(it.value)
+            }
+            connections.clear()
         }
-        connections.clear()
     }
 
     private fun disconnectClient(client: HttpURLConnection?) {
@@ -169,11 +177,7 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
     }
 
     override fun verifyContentHash(request: Downloader.ServerRequest, hash: String): Boolean {
-        if (hash.isEmpty()) {
-            return true
-        }
-        val fileHash = getFileMd5String(request.file)
-        return fileHash?.contentEquals(hash) ?: true
+        return verifyFileMd5(request.file, hash)
     }
 
     override fun onServerResponse(request: Downloader.ServerRequest, response: Downloader.Response) {
@@ -213,6 +217,12 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         var usesCache = false
         var usesDefaultCache = false
         var followsRedirect = true
+    }
+
+    companion object {
+        private const val MAX_REDIRECTS = 5
+        private const val HTTP_TEMP_REDIRECT = 307
+        private const val HTTP_PERM_REDIRECT = 308
     }
 
 }

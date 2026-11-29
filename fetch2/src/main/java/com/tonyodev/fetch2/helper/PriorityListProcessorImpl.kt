@@ -1,6 +1,5 @@
 package com.tonyodev.fetch2.helper
 
-import android.annotation.SuppressLint
 import com.tonyodev.fetch2.*
 import com.tonyodev.fetch2.downloader.DownloadManager
 import com.tonyodev.fetch2core.HandlerWrapper
@@ -13,7 +12,6 @@ import com.tonyodev.fetch2core.Logger
 import com.tonyodev.fetch2core.isFetchFileServerUrl
 import java.util.concurrent.TimeUnit
 
-@SuppressLint("UnspecifiedRegisterReceiverFlag")
 class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
                                 private val downloadProvider: DownloadProvider,
                                 private val downloadManager: DownloadManager,
@@ -60,7 +58,7 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
             if (downloadManager.canAccommodateNewDownload() && canContinueToProcess()) {
                 val priorityList = getPriorityList()
                 var shouldBackOff = false
-                if (priorityList.isEmpty() || !networkInfoProvider.isNetworkAvailable) {
+                if (priorityList.isEmpty() || (!networkInfoProvider.isNetworkAvailable && priorityList.none { isFetchFileServerUrl(it.url) })) {
                     shouldBackOff = true
                 }
                 if (!shouldBackOff) {
@@ -105,10 +103,9 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
 
     override fun start() {
         synchronized(lock) {
-            resetBackOffTime()
             stopped = false
             paused = false
-            registerPriorityIterator()
+            resetBackOffTime()
             logger.d("PriorityIterator started")
         }
     }
@@ -135,10 +132,9 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
 
     override fun resume() {
         synchronized(lock) {
-            resetBackOffTime()
             paused = false
             stopped = false
-            registerPriorityIterator()
+            resetBackOffTime()
             logger.d("PriorityIterator resumed")
         }
     }
@@ -170,9 +166,7 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
     }
 
     private fun unregisterPriorityIterator() {
-        if (downloadConcurrentLimit > 0) {
-            handlerWrapper.removeCallbacks(priorityIteratorRunnable)
-        }
+        handlerWrapper.removeCallbacks(priorityIteratorRunnable)
     }
 
     private fun canContinueToProcess(): Boolean {
@@ -183,14 +177,24 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
         synchronized(lock) {
             backOffTime = DEFAULT_PRIORITY_QUEUE_INTERVAL_IN_MILLISECONDS
             unregisterPriorityIterator()
-            registerPriorityIterator()
+            if (canContinueToProcess()) {
+                registerPriorityIterator()
+            }
             logger.d("PriorityIterator backoffTime reset to $backOffTime milliseconds")
         }
     }
 
+    @Volatile
+    var namespaceBackoffResetCallback: PriorityBackoffResetCallback? = null
+
     override fun sendBackOffResetSignal() {
         synchronized(lock) {
-            onResetBackoffTime(namespace)
+            val callback = namespaceBackoffResetCallback
+            if (callback != null) {
+                callback.onResetBackoffTime(namespace)
+            } else {
+                onResetBackoffTime(namespace)
+            }
         }
     }
 
@@ -204,7 +208,7 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
         backOffTime = if (backOffTime == DEFAULT_PRIORITY_QUEUE_INTERVAL_IN_MILLISECONDS) {
             ONE_MINUTE_IN_MILLISECONDS
         } else {
-            backOffTime * 2L
+            minOf(backOffTime * 2L, MAX_BACKOFF_TIME_IN_MILLISECONDS)
         }
         val minutes = TimeUnit.MILLISECONDS.toMinutes(backOffTime)
         logger.d("PriorityIterator backoffTime increased to $minutes minute(s)")
@@ -212,6 +216,7 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
 
     private companion object {
         private const val ONE_MINUTE_IN_MILLISECONDS = 60000L
+        private const val MAX_BACKOFF_TIME_IN_MILLISECONDS = 3600000L
     }
 
 }

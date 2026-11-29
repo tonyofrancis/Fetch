@@ -3,8 +3,8 @@ package com.tonyodev.fetch2core.server
 import android.os.Parcel
 import android.os.Parcelable
 import com.tonyodev.fetch2core.Extras
+import org.json.JSONObject
 import java.io.Serializable
-import java.lang.StringBuilder
 
 /**
  * Request object sent to the Fetch File Server as JSON.
@@ -22,20 +22,18 @@ data class FileRequest(val type: Int = TYPE_INVALID,
 
     val toJsonString: String
         get() {
-            val builder = StringBuilder()
-                    .append('{')
-                    .append("\"Type\":").append(type).append(',')
-                    .append("\"FileResourceId\":").append("\"$fileResourceId\"").append(',')
-                    .append("\"Range-Start\":").append(rangeStart).append(',')
-                    .append("\"Range-End\":").append(rangeEnd).append(',')
-                    .append("\"Authorization\":").append("\"$authorization\"").append(',')
-                    .append("\"Client\":").append("\"$client\"").append(',')
-                    .append("\"Extras\":").append(extras.toJSONString()).append(',')
-                    .append("\"Page\":").append(page).append(',')
-                    .append("\"Size\":").append(size).append(',')
-                    .append("\"Persist-Connection\":").append(persistConnection)
-                    .append('}')
-            return builder.toString()
+            val json = JSONObject()
+            json.put(FIELD_TYPE, type)
+            json.put(FIELD_FILE_RESOURCE_ID, fileResourceId)
+            json.put(FIELD_RANGE_START, rangeStart)
+            json.put(FIELD_RANGE_END, rangeEnd)
+            json.put(FIELD_AUTHORIZATION, authorization)
+            json.put(FIELD_CLIENT, client)
+            json.put(FIELD_EXTRAS, JSONObject(extras.toJSONString()))
+            json.put(FIELD_PAGE, page)
+            json.put(FIELD_SIZE, size)
+            json.put(FIELD_PERSIST_CONNECTION, persistConnection)
+            return json.toString()
         }
 
     override fun writeToParcel(dest: Parcel, flags: Int) {

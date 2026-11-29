@@ -2,8 +2,8 @@ package com.tonyodev.fetch2core.server
 
 import android.os.Parcel
 import android.os.Parcelable
+import org.json.JSONObject
 import java.io.Serializable
-import java.lang.StringBuilder
 import java.net.HttpURLConnection
 import java.util.*
 
@@ -20,17 +20,15 @@ data class FileResponse(val status: Int = HttpURLConnection.HTTP_UNSUPPORTED_TYP
 
     val toJsonString: String
         get() {
-            val builder = StringBuilder()
-                    .append('{')
-                    .append("\"Status\":").append(status).append(',')
-                    .append("\"Md5\":").append("\"$md5\"").append(',')
-                    .append("\"Connection\":").append(connection).append(',')
-                    .append("\"Date\":").append(date).append(',')
-                    .append("\"Content-Length\":").append(contentLength).append(',')
-                    .append("\"Type\":").append(type).append(',')
-                    .append("\"SessionId\":").append(sessionId)
-                    .append('}')
-            return builder.toString()
+            val json = JSONObject()
+            json.put("Status", status)
+            json.put("Md5", md5)
+            json.put("Connection", connection)
+            json.put("Date", date)
+            json.put("Content-Length", contentLength)
+            json.put("Type", type)
+            json.put("SessionId", sessionId)
+            return json.toString()
         }
 
 

@@ -104,6 +104,7 @@ open class DownloadInfo : Download {
             request.headers.putAll(headers)
             request.networkType = networkType
             request.priority = priority
+            request.tag = tag
             request.enqueueAction = enqueueAction
             request.identifier = identifier
             request.downloadOnEnqueue = downloadOnEnqueue

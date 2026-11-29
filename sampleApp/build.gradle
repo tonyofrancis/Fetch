@@ -48,6 +48,10 @@ android {
         jvmTarget = "17"
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     namespace 'com.tonyodev.fetchapp'
 }
 

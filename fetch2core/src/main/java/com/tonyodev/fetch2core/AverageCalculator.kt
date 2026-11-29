@@ -7,7 +7,7 @@ class AverageCalculator @JvmOverloads constructor(
          * and the newer value added. Works like a simple cache. The default value is 0 indicating
          * that values are not discarded.
          * */
-        private val discardLimit: Int = 0) {
+        val discardLimit: Int = 0) {
 
     private val defaultValueListSize = 16
     private val defaultIndexPosition = -1
@@ -29,20 +29,31 @@ class AverageCalculator @JvmOverloads constructor(
             expandValueList()
         }
         endIndex += 1
-        if (endIndex == 0) {
+        if (startIndex == defaultIndexPosition) {
             startIndex = 0
         }
         valueList[endIndex] = value
     }
 
-    /** Doubles the value list size.*/
+    /** Compacts the value list in place when space exists, or doubles its size when full.*/
     private fun expandValueList() {
-        val newList = DoubleArray(valueList.size * 2)
         val length = count()
-        System.arraycopy(valueList, startIndex, newList,0, length)
-        valueList = newList
-        startIndex = 0
-        endIndex = length - 1
+        if (length <= 0) {
+            startIndex = defaultIndexPosition
+            endIndex = defaultIndexPosition
+            return
+        }
+        if (discardLimit > 0 && length < valueList.size) {
+            System.arraycopy(valueList, startIndex, valueList, 0, length)
+            startIndex = 0
+            endIndex = length - 1
+        } else {
+            val newList = DoubleArray(valueList.size * 2)
+            System.arraycopy(valueList, startIndex, newList, 0, length)
+            valueList = newList
+            startIndex = 0
+            endIndex = length - 1
+        }
     }
 
     /** Clear all values.*/
@@ -56,7 +67,11 @@ class AverageCalculator @JvmOverloads constructor(
      * @return number of items held in the values list.
      * */
     fun count(): Int {
-        return (endIndex - startIndex) + 1
+        return if (startIndex == defaultIndexPosition || endIndex == defaultIndexPosition || endIndex < startIndex) {
+            0
+        } else {
+            (endIndex - startIndex) + 1
+        }
     }
 
     /**
@@ -87,25 +102,33 @@ class AverageCalculator @JvmOverloads constructor(
      * @return true if the passed in value was found in the values list. False otherwise.
      * */
     fun hasInputValue(value: Double): Boolean {
-        return valueList.toList().contains(value)
+        return getValues().contains(value)
     }
 
     /** Gets all values contained in the values list.
      * @return list of values contained in the values list.
      * */
     fun getValues(): List<Double> {
-        return valueList.toList()
+        return if (count() < 1) {
+            emptyList()
+        } else {
+            valueList.slice(startIndex..endIndex)
+        }
     }
 
     /** Get the simple average of all values in the values list.
      * @return simple value
      * */
     fun getAverage(): Double {
+        val currentCount = count()
+        if (currentCount < 1) {
+            return 0.0
+        }
         var total = 0.0
         for (index in startIndex..endIndex) {
             total += valueList[index]
         }
-        return total / count().toDouble()
+        return total / currentCount.toDouble()
     }
 
     /** Gets the moving average with more weight being placed on recent values.

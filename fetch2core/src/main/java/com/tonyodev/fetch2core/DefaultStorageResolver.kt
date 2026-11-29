@@ -1,6 +1,8 @@
 package com.tonyodev.fetch2core
 
 import android.content.Context
+import android.net.Uri
+import java.io.File
 import java.io.FileNotFoundException
 
 /** The default Storage Resolver used by Fetch. Extend this class if you want to provide your
@@ -9,7 +11,7 @@ open class DefaultStorageResolver(
         /* Context*/
         protected val context: Context,
         /**The default temp directory used by Fetch for Parallel Downloaders.*/
-        private val defaultTempDir: String) : StorageResolver {
+        protected val defaultTempDir: String) : StorageResolver {
 
     override fun createFile(file: String, increment: Boolean): String {
         return createFileAtPath(file, increment, context)
@@ -32,9 +34,21 @@ open class DefaultStorageResolver(
             return false
         }
         return try {
-            val outputResourceWrapper = getOutputResourceWrapper(file, context.contentResolver)
-            outputResourceWrapper.close()
-            true
+            if (isUriPath(file)) {
+                val uri = Uri.parse(file)
+                when (uri.scheme) {
+                    "file" -> {
+                        val path = uri.path ?: return false
+                        File(path).exists()
+                    }
+                    "content" -> {
+                        context.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
+                    }
+                    else -> false
+                }
+            } else {
+                File(file).exists()
+            }
         } catch (e: Exception) {
             false
         }
