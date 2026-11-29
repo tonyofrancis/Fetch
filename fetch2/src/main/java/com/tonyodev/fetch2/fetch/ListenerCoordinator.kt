@@ -175,6 +175,15 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onQueued(download: Download, waitingOnNetwork: Boolean) {
             synchronized(lock) {
+                // Re-queues (auto-retry, freeze, concurrency or network-type changes) must reach the
+                // notification too, or it keeps showing "Downloading".
+                fetchNotificationHandler.post {
+                    synchronized(lock) {
+                        for (fetchNotificationManager in fetchNotificationManagerList) {
+                            if (fetchNotificationManager.postDownloadUpdate(download)) break
+                        }
+                    }
+                }
                 fetchListenerMap.values.forEach {
                     val iterator = it.iterator()
                     while (iterator.hasNext()) {
@@ -225,6 +234,15 @@ class ListenerCoordinator(val namespace: String,
 
         override fun onWaitingNetwork(download: Download) {
             synchronized(lock) {
+                // Re-queues (auto-retry, freeze, concurrency or network-type changes) must reach the
+                // notification too, or it keeps showing "Downloading".
+                fetchNotificationHandler.post {
+                    synchronized(lock) {
+                        for (fetchNotificationManager in fetchNotificationManagerList) {
+                            if (fetchNotificationManager.postDownloadUpdate(download)) break
+                        }
+                    }
+                }
                 fetchListenerMap.values.forEach {
                     val iterator = it.iterator()
                     while (iterator.hasNext()) {
@@ -250,7 +268,11 @@ class ListenerCoordinator(val namespace: String,
                             if (fetchListener == null) {
                                 iterator.remove()
                             } else {
-                                fetchListener.onWaitingNetwork(groupId, download, fetchGroup)
+                                uiHandler.post {
+                                    if (isRegistered(fetchListener)) {
+                                        fetchListener.onWaitingNetwork(groupId, download, fetchGroup)
+                                    }
+                                }
                             }
                         }
                     }

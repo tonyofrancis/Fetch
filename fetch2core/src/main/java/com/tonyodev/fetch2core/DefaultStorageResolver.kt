@@ -58,6 +58,13 @@ open class DefaultStorageResolver(
         return renameFile(oldFile, newFile, context)
     }
 
+    override fun renameFileAndGetNewPath(oldFile: String, newFile: String): String? {
+        if (oldFile.isEmpty() || newFile.isEmpty()) {
+            return null
+        }
+        return renameFileAndGetNewPath(oldFile, newFile, context)
+    }
+
     override fun preAllocateFile(file: String, contentLength: Long): Boolean {
         if (file.isEmpty()) {
             throw FileNotFoundException("$file $FILE_NOT_FOUND")

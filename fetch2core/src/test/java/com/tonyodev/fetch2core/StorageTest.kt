@@ -52,4 +52,13 @@ class StorageTest {
         assertEquals(getUniqueId("https://a/b", "/f"), getUniqueId("https://a/b", "/f"))
         assertTrue(getUniqueId("https://a/b", "/f") != getUniqueId("https://a/c", "/f"))
     }
+
+    /** Regression (#591): SAF renames need a display name, not the path or uri callers often pass. */
+    @Test
+    fun documentDisplayNameIsTheLastNameInAPathOrDocumentUri() {
+        org.junit.Assert.assertEquals("song.mp3", getDocumentDisplayName("song.mp3"))
+        org.junit.Assert.assertEquals("song.mp3", getDocumentDisplayName("/storage/emulated/0/Music/song.mp3"))
+        org.junit.Assert.assertEquals("song.mp3",
+                getDocumentDisplayName("content://com.android.externalstorage.documents/document/primary%3AMusic%2Fsong.mp3"))
+    }
 }

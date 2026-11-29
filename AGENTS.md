@@ -236,16 +236,15 @@ Run `./gradlew testDebugUnitTest` before proposing any change. It needs no devic
   "fix" only one side, or older servers and clients will disagree.
 - `Error` enum values carry mutable `throwable` / `httpResponse` fields. They are shared singletons, so concurrent
   failures can overwrite each other's throwable. Don't rely on them for anything but logging.
-- `renameCompletedDownloadFile` doesn't work for SAF/content uris (#591): `DocumentsContract.renameDocument` takes a
-  display name and returns a new uri, but `StorageResolver.renameFile` only returns a Boolean. Fixing it needs an API
-  change.
-- Notifications can show a stale "Downloading" state after a download is re-queued without a callback (auto-retry,
-  concurrency or network-type changes): `ListenerCoordinator` doesn't forward onQueued/onWaitingNetwork to the
-  notification manager, and every group update re-posts all of the group's notifications.
-- `FileDownloaderDelegate` checks `interrupted` and then writes DOWNLOADING without a lock, so a pause landing in that
-  gap can leave the row DOWNLOADING with no worker (rare, hard to reproduce).
-- `DefaultFetchNotificationManager`'s constructor calls overridable members (`registerBroadcastReceiver`,
-  `createNotificationChannels`), so subclass fields aren't set yet when they run.
+- Renaming a completed download goes through `StorageResolver.renameFileAndGetNewPath`, not `renameFile`: SAF
+  providers choose the new document uri, so the download's id and file are rebuilt from the returned value.
+  Custom resolvers that only implement `renameFile` still work through the interface default.
+- `FileDownloaderDelegate` does every "not interrupted? then write" step under a lock, and setting `interrupted`
+  takes the same lock. That is what lets pause/cancel write PAUSED/CANCELLED right after interrupting a worker
+  without the worker overwriting it. Keep new delegate writes inside `ifNotInterrupted { }`.
+- `DefaultFetchNotificationManager` must not call overridable members from its constructor. Fetch registers the
+  receiver when an instance starts using the manager, and channels are created before the first notification.
+  It skips re-posting group siblings whose content hasn't changed (but refreshes them before their timeout).
 
 ## Quick "where do I change X?"
 

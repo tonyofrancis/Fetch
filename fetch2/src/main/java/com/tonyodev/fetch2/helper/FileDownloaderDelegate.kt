@@ -14,11 +14,35 @@ class FileDownloaderDelegate(private val downloadInfoUpdater: DownloadInfoUpdate
                              private val retryOnNetworkGain: Boolean,
                              private val globalAutoRetryMaxAttempts: Int) : FileDownloader.Delegate {
 
+    /**
+     * Guards each "not interrupted? then write" step. Setting [interrupted] waits for a write already in progress,
+     * so once a pause or cancel has interrupted the worker, nothing it does can overwrite the status the caller
+     * writes next. Without this a pause landing between the check and the write left the row DOWNLOADING with no
+     * worker behind it.
+     */
+    private val lock = Any()
+
     @Volatile
-    override var interrupted = false
+    private var interruptedFlag = false
+
+    override var interrupted: Boolean
+        get() = interruptedFlag
+        set(value) {
+            synchronized(lock) {
+                interruptedFlag = value
+            }
+        }
+
+    private inline fun ifNotInterrupted(action: () -> Unit) {
+        synchronized(lock) {
+            if (!interruptedFlag) {
+                action()
+            }
+        }
+    }
 
     override fun onStarted(download: Download, downloadBlocks: List<DownloadBlock>, totalBlocks: Int) {
-        if (!interrupted) {
+        ifNotInterrupted {
             val downloadInfo = download as DownloadInfo
             downloadInfo.status = Status.DOWNLOADING
             downloadInfoUpdater.update(downloadInfo)
@@ -27,19 +51,19 @@ class FileDownloaderDelegate(private val downloadInfoUpdater: DownloadInfoUpdate
     }
 
     override fun onProgress(download: Download, etaInMilliSeconds: Long, downloadedBytesPerSecond: Long) {
-        if (!interrupted) {
+        ifNotInterrupted {
             fetchListener.onProgress(download, etaInMilliSeconds, downloadedBytesPerSecond)
         }
     }
 
     override fun onDownloadBlockUpdated(download: Download, downloadBlock: DownloadBlock, totalBlocks: Int) {
-        if (!interrupted) {
+        ifNotInterrupted {
             fetchListener.onDownloadBlockUpdated(download, downloadBlock, totalBlocks)
         }
     }
 
     override fun onError(download: Download, error: Error, throwable: Throwable?) {
-        if (!interrupted) {
+        ifNotInterrupted {
             val maxAutoRetryAttempts = if (globalAutoRetryMaxAttempts != DEFAULT_GLOBAL_AUTO_RETRY_ATTEMPTS) {
                 globalAutoRetryMaxAttempts
             } else {
@@ -66,7 +90,7 @@ class FileDownloaderDelegate(private val downloadInfoUpdater: DownloadInfoUpdate
     }
 
     override fun onComplete(download: Download) {
-        if (!interrupted) {
+        ifNotInterrupted {
             val downloadInfo = download as DownloadInfo
             downloadInfo.status = Status.COMPLETED
             downloadInfoUpdater.update(downloadInfo)
@@ -75,7 +99,7 @@ class FileDownloaderDelegate(private val downloadInfoUpdater: DownloadInfoUpdate
     }
 
     override fun saveDownloadProgress(download: Download) {
-        if (!interrupted) {
+        ifNotInterrupted {
             val downloadInfo = download as DownloadInfo
             downloadInfo.status = Status.DOWNLOADING
             downloadInfoUpdater.updateFileBytesInfoAndStatusOnly(downloadInfo)

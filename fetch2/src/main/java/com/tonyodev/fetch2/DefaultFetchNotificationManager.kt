@@ -45,17 +45,36 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
 
     }
 
-    // Declared before init: Kotlin runs initializers in order, and init registers the receiver.
     private val receiverLock = Any()
     private var receiverRegistered = false
 
-    init {
-        initialize()
+    // The constructor no longer calls registerBroadcastReceiver() or createNotificationChannels(): they are
+    // overridable, and a subclass's own fields aren't set yet while this constructor runs. Fetch registers the
+    // receiver when an instance starts using this manager, and channels are created before the first notification.
+    @Volatile
+    private var channelsCreated = false
+
+    // What each notification showed when last posted, and when. Unchanged notifications in a group are not
+    // re-posted on every update of a sibling (Android drops a package's notifications past a rate limit).
+    private val postedContent = mutableMapOf<Int, List<Any?>>()
+    private val postedAt = mutableMapOf<Int, Long>()
+
+    private fun createNotificationChannelsIfNeeded() {
+        if (!channelsCreated) {
+            createNotificationChannels(context, notificationManager)
+            channelsCreated = true
+        }
     }
 
-    private fun initialize() {
-        registerBroadcastReceiver()
-        createNotificationChannels(context, notificationManager)
+    private fun shownContent(downloadNotification: DownloadNotification): List<Any?> {
+        return listOf(downloadNotification.status, downloadNotification.progress, downloadNotification.downloaded,
+                downloadNotification.total, downloadNotification.etaInMilliSeconds,
+                downloadNotification.downloadedBytesPerSecond, downloadNotification.title)
+    }
+
+    private fun forgetPostedContent(notificationId: Int) {
+        postedContent.remove(notificationId)
+        postedAt.remove(notificationId)
     }
 
     override fun registerBroadcastReceiver() {
@@ -251,6 +270,7 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
             notificationManager.cancel(notificationId)
             downloadNotificationsBuilderMap.remove(notificationId)
             downloadNotificationExcludeSet.remove(notificationId)
+            forgetPostedContent(notificationId)
             val downloadNotification = downloadNotificationsMap[notificationId]
             if (downloadNotification != null) {
                 downloadNotificationsMap.remove(notificationId)
@@ -269,6 +289,7 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
                     notificationManager.cancel(downloadNotification.notificationId)
                     downloadNotificationsBuilderMap.remove(downloadNotification.notificationId)
                     downloadNotificationExcludeSet.remove(downloadNotification.notificationId)
+                    forgetPostedContent(downloadNotification.notificationId)
                     iterator.remove()
                     notify(downloadNotification.groupId)
                 }
@@ -278,14 +299,26 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
 
     override fun notify(groupId: Int) {
         synchronized(downloadNotificationsMap) {
+            createNotificationChannelsIfNeeded()
             val groupedDownloadNotifications = downloadNotificationsMap.values.filter { it.groupId == groupId }
             val groupSummaryNotificationBuilder = getNotificationBuilder(groupId, groupId)
             val useGroupNotification = updateGroupSummaryNotification(groupId, groupSummaryNotificationBuilder, groupedDownloadNotifications, context)
             var notificationId: Int
             var notificationBuilder: NotificationCompat.Builder
+            val now = android.os.SystemClock.elapsedRealtime()
             for (downloadNotification in groupedDownloadNotifications) {
                 if (shouldUpdateNotification(downloadNotification)) {
                     notificationId = downloadNotification.notificationId
+                    val content = shownContent(downloadNotification)
+                    val lastPosted = postedAt[notificationId]
+                    // Skip a notification that already shows this content, unless it is getting close to its
+                    // timeout (re-posting is what kept a waiting notification on screen).
+                    if (postedContent[notificationId] == content && lastPosted != null
+                            && now - lastPosted < getNotificationTimeOutMillis() / 2) {
+                        continue
+                    }
+                    postedContent[notificationId] = content
+                    postedAt[notificationId] = now
                     notificationBuilder = getNotificationBuilder(notificationId, groupId)
                     updateNotification(notificationBuilder, downloadNotification, context)
                     notificationManager.notify(notificationId, notificationBuilder.build())
@@ -317,6 +350,8 @@ abstract class DefaultFetchNotificationManager(context: Context) : FetchNotifica
             if (downloadNotificationsMap.size > 50) {
                 downloadNotificationsBuilderMap.clear()
                 downloadNotificationsMap.clear()
+                postedContent.clear()
+                postedAt.clear()
             }
             val downloadNotification = downloadNotificationsMap[download.id] ?: DownloadNotification()
             downloadNotification.status = download.status

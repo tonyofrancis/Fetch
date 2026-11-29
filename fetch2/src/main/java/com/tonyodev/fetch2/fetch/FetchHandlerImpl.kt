@@ -302,6 +302,8 @@ class FetchHandlerImpl(private val namespace: String,
                 it.error = defaultNoError
             }
             fetchDatabaseManagerWrapper.update(downloads)
+            // Tell listeners and the notification manager, which otherwise keep showing "Downloading".
+            downloads.forEach { listenerCoordinator.mainListener.onQueued(it, false) }
         }
     }
 
@@ -506,21 +508,26 @@ class FetchHandlerImpl(private val namespace: String,
         if (downloadWithFile != null) {
             throw FetchException(REQUEST_WITH_FILE_PATH_ALREADY_EXIST)
         }
+        // Rename first: for SAF documents (#591) only the provider knows the new uri, and the download's id
+        // and file must be built from it.
+        val newFile = storageResolver.renameFileAndGetNewPath(download.file, newFileName)
+                ?: throw FetchException(FILE_CANNOT_BE_RENAMED)
         val copy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
-        copy.id = getUniqueId(download.url, newFileName)
-        copy.file = newFileName
-        val pair = fetchDatabaseManagerWrapper.insert(copy)
-        if (!pair.second) {
+        copy.id = getUniqueId(download.url, newFile)
+        copy.file = newFile
+        val inserted = (newFile == newFileName || fetchDatabaseManagerWrapper.getByFile(newFile) == null)
+                && fetchDatabaseManagerWrapper.insert(copy).second
+        if (!inserted) {
+            // Put the file back so it still matches the existing record.
+            try {
+                storageResolver.renameFileAndGetNewPath(newFile, download.file)
+            } catch (e: Exception) {
+                logger.e("Could not restore the name of ${download.file}", e)
+            }
             throw FetchException(FILE_CANNOT_BE_RENAMED)
         }
-        val renamed = storageResolver.renameFile(download.file, newFileName)
-        return if (!renamed) {
-            fetchDatabaseManagerWrapper.delete(copy)
-            throw FetchException(FILE_CANNOT_BE_RENAMED)
-        } else {
-            fetchDatabaseManagerWrapper.delete(download)
-            pair.first
-        }
+        fetchDatabaseManagerWrapper.delete(download)
+        return fetchDatabaseManagerWrapper.get(copy.id) ?: copy
     }
 
     override fun replaceExtras(id: Int, extras: Extras): Download {
@@ -538,6 +545,7 @@ class FetchHandlerImpl(private val namespace: String,
                 download.status = Status.QUEUED
                 download.error = defaultNoError
                 fetchDatabaseManagerWrapper.update(download)
+                listenerCoordinator.mainListener.onQueued(download, false)
                 startPriorityQueueIfNotStarted()
             }
             download

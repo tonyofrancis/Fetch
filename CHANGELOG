@@ -94,6 +94,18 @@ Fixes for reported GitHub issues and a second review
 60. Smaller fixes: SAF notification titles show the file name (#554), file_allocation_error keeps its cause
     (#610), notification action strings are unique per manager, and closing Fetch no longer drops the task that
     cancels ongoing notifications.
+61. renameCompletedDownloadFile works for Storage Access Framework (content://) downloads (#591). New
+    StorageResolver.renameFileAndGetNewPath returns the renamed file's location; its default calls renameFile,
+    so custom resolvers keep working. For SAF, pass the new display name and read the new uri from the result.
+62. Notifications no longer keep showing "Downloading" after a download is re-queued (auto-retry, freeze,
+    concurrency or network-type changes, replaceExtras). These re-queues now also call onQueued.
+63. Updating one download no longer re-posts every notification in its group, which made Android drop
+    notifications with many parallel downloads.
+64. A pause or cancel landing just as a download started or saved progress could leave it DOWNLOADING with no
+    worker. Fixed.
+65. DefaultFetchNotificationManager no longer calls overridable methods from its constructor, so subclasses can
+    use their own fields in createNotificationChannels and registerBroadcastReceiver.
+66. FetchGroupListener.onWaitingNetwork is delivered on the main thread like every other group callback.
 
 Androidx version 3.4.1
 1. Fix for slow download start on Android 14+. Removed dependency on broadcast receiver

@@ -188,7 +188,7 @@ fun renameFile(oldFile: String, newFile: String, context: Context): Boolean {
             "content" -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
                     && DocumentsContract.isDocumentUri(context, uri)) {
-                    DocumentsContract.renameDocument(context.contentResolver, uri, newFile) != null
+                    DocumentsContract.renameDocument(context.contentResolver, uri, getDocumentDisplayName(newFile)) != null
                 } else {
                     val contentValue = ContentValues()
                     contentValue.put("uri", newFile)
@@ -200,6 +200,30 @@ fun renameFile(oldFile: String, newFile: String, context: Context): Boolean {
     } else {
         renameFile(File(oldFile), File(newFile))
     }
+}
+
+/**
+ * The display name to give a document: [newFile] itself, or the file name at the end of a path or document uri
+ * (document ids often look like "primary:Download/file.bin").
+ */
+fun getDocumentDisplayName(newFile: String): String {
+    val segment = if (isUriPath(newFile)) Uri.parse(newFile).lastPathSegment ?: newFile else newFile
+    return segment.substringAfterLast('/').substringAfterLast(':').ifEmpty { segment }
+}
+
+/**
+ * Renames [oldFile] and returns its new path, or null on failure. For SAF documents
+ * DocumentsContract.renameDocument takes a display name and the provider returns the new uri, which is
+ * the only way to know where the file went (#591).
+ */
+fun renameFileAndGetNewPath(oldFile: String, newFile: String, context: Context): String? {
+    if (isUriPath(oldFile)) {
+        val uri = Uri.parse(oldFile)
+        if (uri.scheme == "content" && DocumentsContract.isDocumentUri(context, uri)) {
+            return DocumentsContract.renameDocument(context.contentResolver, uri, getDocumentDisplayName(newFile))?.toString()
+        }
+    }
+    return if (renameFile(oldFile, newFile, context)) newFile else null
 }
 
 fun createFileAtPath(filePath: String, increment: Boolean, context: Context): String {

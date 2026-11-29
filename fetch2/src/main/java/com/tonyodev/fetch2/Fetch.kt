@@ -654,6 +654,8 @@ interface Fetch {
     /**
      * Renames the file for a completed download. The StorageResolver attached to this fetch instance will rename the file.
      * So it is okay to parse uri strings for the newFileName.
+     * For a Storage Access Framework (`content://` document) download, newFileName is the new display name and
+     * the provider chooses the new uri. Read the new location from the returned download's file.
      * @param id Id of existing request/download
      * @param newFileName the new file name.
      * @param func Successful callback that the download will be returned on.

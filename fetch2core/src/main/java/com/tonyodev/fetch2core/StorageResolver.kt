@@ -75,4 +75,20 @@ interface StorageResolver {
      * */
     fun renameFile(oldFile: String, newFile: String): Boolean
 
+    /**
+     * Renames an existing file and returns where it is now, or null if it could not be renamed.
+     * Fetch calls this, not [renameFile], when renaming a completed download.
+     * Storage Access Framework providers pick the new document uri themselves, so for a `content://` document
+     * [newFile] is the new display name (a full document uri is also accepted; its last segment is used)
+     * and the returned value is the uri the provider assigned. The default calls [renameFile] and returns
+     * [newFile] on success, so existing implementations keep working.
+     * This method is called on a background thread.
+     * @param oldFile the old file
+     * @param newFile the new file, or the new display name for a document uri
+     * @return the renamed file's path or uri, or null if the rename failed
+     * */
+    fun renameFileAndGetNewPath(oldFile: String, newFile: String): String? {
+        return if (renameFile(oldFile, newFile)) newFile else null
+    }
+
 }
