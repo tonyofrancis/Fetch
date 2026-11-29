@@ -61,79 +61,81 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         CookieHandler.setDefault(cookieManager)
         var httpUrl = URL(request.url)
         var client = httpUrl.openConnection() as HttpURLConnection
-        onPreClientExecute(client, request)
-        if (client.getRequestProperty("Referer") == null) {
-            val referer = getRefererFromUrl(request.url)
-            client.addRequestProperty("Referer", referer)
-        }
-        client.connect()
-        var responseHeaders = getCleanedHeaders(client.headerFields)
-        var code = client.responseCode
-        var redirectCount = 0
-        while (connectionPrefs.followsRedirect
-                && redirectCount < MAX_REDIRECTS
-                && (code == HttpURLConnection.HTTP_MOVED_TEMP
-                        || code == HttpURLConnection.HTTP_MOVED_PERM
-                        || code == HttpURLConnection.HTTP_SEE_OTHER
-                        || code == HTTP_TEMP_REDIRECT
-                        || code == HTTP_PERM_REDIRECT)) {
-            val location = getHeaderValue(responseHeaders, "Location") ?: break
-            redirectCount += 1
-            try {
-                client.disconnect()
-            } catch (_: Exception) {
-            }
-            httpUrl = URL(httpUrl, location)
-            client = httpUrl.openConnection() as HttpURLConnection
+        try {
             onPreClientExecute(client, request)
             if (client.getRequestProperty("Referer") == null) {
                 val referer = getRefererFromUrl(request.url)
                 client.addRequestProperty("Referer", referer)
             }
             client.connect()
-            responseHeaders = getCleanedHeaders(client.headerFields)
-            code = client.responseCode
+            var responseHeaders = getCleanedHeaders(client.headerFields)
+            var code = client.responseCode
+            var redirectCount = 0
+            while (connectionPrefs.followsRedirect
+                    && redirectCount < MAX_REDIRECTS
+                    && (code == HttpURLConnection.HTTP_MOVED_TEMP
+                            || code == HttpURLConnection.HTTP_MOVED_PERM
+                            || code == HttpURLConnection.HTTP_SEE_OTHER
+                            || code == HTTP_TEMP_REDIRECT
+                            || code == HTTP_PERM_REDIRECT)) {
+                val location = getHeaderValue(responseHeaders, "Location") ?: break
+                redirectCount += 1
+                disconnectClient(client)
+                httpUrl = URL(httpUrl, location)
+                client = httpUrl.openConnection() as HttpURLConnection
+                onPreClientExecute(client, request)
+                if (client.getRequestProperty("Referer") == null) {
+                    val referer = getRefererFromUrl(request.url)
+                    client.addRequestProperty("Referer", referer)
+                }
+                client.connect()
+                responseHeaders = getCleanedHeaders(client.headerFields)
+                code = client.responseCode
+            }
+            var success = false
+            var contentLength = -1L
+            var byteStream: InputStream? = null
+            var errorResponseString: String? = null
+            var hash = ""
+            if (isResponseOk(code)) {
+                success = true
+                contentLength = getContentLengthFromHeader(responseHeaders, contentLength)
+                byteStream = client.inputStream
+                hash = getContentHash(responseHeaders)
+            } else {
+                errorResponseString = copyStreamToString(client.errorStream, false)
+            }
+
+            val acceptsRanges = acceptRanges(code, responseHeaders)
+
+            onServerResponse(request, Downloader.Response(
+                    code = code,
+                    isSuccessful = success,
+                    contentLength = contentLength,
+                    byteStream = null,
+                    request = request,
+                    hash = hash,
+                    responseHeaders = responseHeaders,
+                    acceptsRanges = acceptsRanges,
+                    errorResponse = errorResponseString))
+
+            val response = Downloader.Response(
+                    code = code,
+                    isSuccessful = success,
+                    contentLength = contentLength,
+                    byteStream = byteStream,
+                    request = request,
+                    hash = hash,
+                    responseHeaders = responseHeaders,
+                    acceptsRanges = acceptsRanges,
+                    errorResponse = errorResponseString)
+
+            connections[response] = client
+            return response
+        } catch (e: Exception) {
+            disconnectClient(client)
+            throw e
         }
-        var success = false
-        var contentLength = -1L
-        var byteStream: InputStream? = null
-        var errorResponseString: String? = null
-        var hash = ""
-        if (isResponseOk(code)) {
-            success = true
-            contentLength = getContentLengthFromHeader(responseHeaders, contentLength)
-            byteStream = client.inputStream
-            hash = getContentHash(responseHeaders)
-        } else {
-            errorResponseString = copyStreamToString(client.errorStream, false)
-        }
-
-        val acceptsRanges = acceptRanges(code, responseHeaders)
-
-        onServerResponse(request, Downloader.Response(
-                code = code,
-                isSuccessful = success,
-                contentLength = contentLength,
-                byteStream = null,
-                request = request,
-                hash = hash,
-                responseHeaders = responseHeaders,
-                acceptsRanges = acceptsRanges,
-                errorResponse = errorResponseString))
-
-        val response = Downloader.Response(
-                code = code,
-                isSuccessful = success,
-                contentLength = contentLength,
-                byteStream = byteStream,
-                request = request,
-                hash = hash,
-                responseHeaders = responseHeaders,
-                acceptsRanges = acceptsRanges,
-                errorResponse = errorResponseString)
-
-        connections[response] = client
-        return response
     }
 
     private fun isResponseOk(responseCode: Int): Boolean {

@@ -1,5 +1,6 @@
 package com.tonyodev.fetch2.fetch
 
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import com.tonyodev.fetch2.*
@@ -11,6 +12,7 @@ import com.tonyodev.fetch2.helper.PriorityListProcessor
 import com.tonyodev.fetch2.provider.GroupInfoProvider
 import com.tonyodev.fetch2.util.*
 import com.tonyodev.fetch2core.*
+import java.io.File
 import java.io.IOException
 import java.util.*
 
@@ -207,13 +209,37 @@ class FetchHandlerImpl(private val namespace: String,
                 return false
             }
             EnqueueAction.INCREMENT_FILE_NAME -> {
-                if (createFileOnEnqueue || existingDownload != null || storageResolver.fileExists(downloadInfo.file)) {
-                    downloadInfo.file = storageResolver.createFile(downloadInfo.file, true)
+                val resolvedPath = getUniqueIncrementedFilePath(downloadInfo.file)
+                downloadInfo.file = if (createFileOnEnqueue) {
+                    storageResolver.createFile(resolvedPath, false)
+                } else {
+                    resolvedPath
                 }
                 downloadInfo.id = getUniqueId(downloadInfo.url, downloadInfo.file)
                 false
             }
         }
+    }
+
+    private fun getUniqueIncrementedFilePath(originalPath: String): String {
+        if (originalPath.startsWith("content://")) {
+            return originalPath
+        }
+        val isFileUri = originalPath.startsWith("file://")
+        val rawPath = if (isFileUri) Uri.parse(originalPath).path ?: return originalPath else originalPath
+        var candidate = originalPath
+        var counter = 0
+        val baseFile = File(rawPath)
+        val parentPath = baseFile.parent?.let { "$it/" } ?: ""
+        val extension = baseFile.extension
+        val extSuffix = if (extension.isNotEmpty()) ".$extension" else ""
+        val fileName = baseFile.nameWithoutExtension
+        while (fetchDatabaseManagerWrapper.getByFile(candidate) != null || storageResolver.fileExists(candidate)) {
+            ++counter
+            val nextPath = "$parentPath$fileName ($counter)$extSuffix"
+            candidate = if (isFileUri) Uri.fromFile(File(nextPath)).toString() else nextPath
+        }
+        return candidate
     }
 
     override fun enqueueCompletedDownload(completedDownload: CompletedDownload): Download {
@@ -551,11 +577,14 @@ class FetchHandlerImpl(private val namespace: String,
                     var counterBytes = 0L
                     val downloadBlocksList = mutableListOf<DownloadBlockInfo>()
                     for (position in 1..fileSliceInfo.slicingCount) {
+                        if (counterBytes >= download.total) {
+                            break
+                        }
                         val startBytes = counterBytes
                         val endBytes = if (fileSliceInfo.slicingCount == position) {
                             download.total
                         } else {
-                            counterBytes + fileSliceInfo.bytesPerFileSlice
+                            minOf(counterBytes + fileSliceInfo.bytesPerFileSlice, download.total)
                         }
                         counterBytes = endBytes
                         val downloadBlockInfo = DownloadBlockInfo()

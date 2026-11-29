@@ -277,7 +277,37 @@ fun verifyFileMd5(file: String, expectedHash: String): Boolean {
     if (expectedHash.isEmpty()) {
         return true
     }
+    if (file.startsWith("content://")) {
+        return true
+    }
     val digest = getFileMd5Bytes(file) ?: return false
+    return matchesMd5Digest(digest, expectedHash)
+}
+
+fun verifyFileMd5(file: String, expectedHash: String, context: Context): Boolean {
+    if (expectedHash.isEmpty()) {
+        return true
+    }
+    val digest = if (file.startsWith("content://")) {
+        try {
+            val md = MessageDigest.getInstance("MD5")
+            val buffer = ByteArray(kotlin.io.DEFAULT_BUFFER_SIZE)
+            val stream = context.contentResolver.openInputStream(Uri.parse(file)) ?: return false
+            DigestInputStream(stream, md).use { dis ->
+                @Suppress("ControlFlowWithEmptyBody")
+                while (dis.read(buffer) != -1);
+            }
+            md.digest()
+        } catch (_: Exception) {
+            null
+        }
+    } else {
+        getFileMd5Bytes(file)
+    } ?: return false
+    return matchesMd5Digest(digest, expectedHash)
+}
+
+private fun matchesMd5Digest(digest: ByteArray, expectedHash: String): Boolean {
     var hexMd5: String = BigInteger(1, digest).toString(16)
     while (hexMd5.length < 32) {
         hexMd5 = "0$hexMd5"
@@ -335,7 +365,7 @@ fun acceptRanges(
     return contentLength > -1L && acceptsRanges
 }
 
-fun getContentLengthFromHeader(headers: Map<String, List<String>>, defaultValue: Long): Long {
+fun getContentRangeTotal(headers: Map<String, List<String>>): Long {
     val contentRange = getHeaderValue(
             headers,
             HEADER_CONTENT_RANGE,
@@ -343,10 +373,14 @@ fun getContentLengthFromHeader(headers: Map<String, List<String>>, defaultValue:
             HEADER_CONTENT_RANGE_COMPAT
     )
     val lastIndexOf = contentRange?.lastIndexOf("/")
-    var contentLength = -1L
     if (lastIndexOf != null && lastIndexOf != -1 && lastIndexOf < contentRange.length) {
-        contentLength = contentRange.substring(lastIndexOf + 1).toLongOrNull() ?: -1L
+        return contentRange.substring(lastIndexOf + 1).trim().toLongOrNull() ?: -1L
     }
+    return -1L
+}
+
+fun getContentLengthFromHeader(headers: Map<String, List<String>>, defaultValue: Long): Long {
+    var contentLength = getContentRangeTotal(headers)
     if (contentLength == -1L) {
         contentLength = getHeaderValue(
                 headers,

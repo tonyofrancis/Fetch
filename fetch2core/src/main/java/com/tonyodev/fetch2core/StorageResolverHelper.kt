@@ -256,7 +256,7 @@ fun allocateParcelFileDescriptor(parcelFileDescriptor: ParcelFileDescriptor, con
         try {
             val fileOutputStream = FileOutputStream(parcelFileDescriptor.fileDescriptor)
             try {
-                if (fileOutputStream.channel.size() == contentLength) {
+                if (fileOutputStream.channel.size() >= contentLength) {
                     return
                 }
                 fileOutputStream.channel.position(contentLength - 1L)
@@ -278,7 +278,7 @@ fun allocateFile(file: File, contentLength: Long) {
     if (!file.exists()) {
         createFile(file)
     }
-    if (file.length() == contentLength) {
+    if (file.length() >= contentLength) {
         return
     }
     if (contentLength > 0) {

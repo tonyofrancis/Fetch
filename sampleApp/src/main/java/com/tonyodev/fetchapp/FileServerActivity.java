@@ -115,16 +115,22 @@ public class FileServerActivity extends AppCompatActivity {
         extras.putString("contentName", file.getName());
         extras.putString("contentSampleKey", "contentSampleText");
         fileResource.setExtras(extras);
-        if (fetchFileServer.isShutDown() || fetch.isClosed()) {
-            return;
-        }
-        fetchFileServer.addFileResource(fileResource);
-        fetchFileServer.containsFileResource(fileResource.getId(), contains -> {
-            if (!isDestroyed() && !isFinishing() && !fetch.isClosed() && !fetchFileServer.isShutDown() && contains) {
-                downloadFileResourceUsingFetch();
-                fetch.getFetchFileServerCatalog(getCatalogRequest(),
-                        result -> Timber.d("Catalog:%s", result.toString()),
-                        error -> Timber.d("Catalog Fetch error:%s", error.toString()));
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing() || fetchFileServer.isShutDown() || fetch.isClosed()) {
+                return;
+            }
+            try {
+                fetchFileServer.addFileResource(fileResource);
+                fetchFileServer.containsFileResource(fileResource.getId(), contains -> {
+                    if (!isDestroyed() && !isFinishing() && !fetch.isClosed() && !fetchFileServer.isShutDown() && contains) {
+                        downloadFileResourceUsingFetch();
+                        fetch.getFetchFileServerCatalog(getCatalogRequest(),
+                                result -> Timber.d("Catalog:%s", result.toString()),
+                                error -> Timber.d("Catalog Fetch error:%s", error.toString()));
+                    }
+                });
+            } catch (Exception e) {
+                Timber.e(e);
             }
         });
     }

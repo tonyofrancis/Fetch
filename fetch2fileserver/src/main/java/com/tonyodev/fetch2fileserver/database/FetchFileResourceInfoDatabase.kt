@@ -92,6 +92,8 @@ class FetchFileResourceInfoDatabase(context: Context,
             throwExceptionIfClosed()
             return if (page == -1 && size == -1) {
                 fileResourceInfoDao.get()
+            } else if (size == 0) {
+                emptyList()
             } else {
                 val safePage = maxOf(0, page)
                 val safeSize = size.coerceIn(1, FileResourceInfoDatabase.MAX_PAGE_SIZE)

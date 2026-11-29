@@ -42,6 +42,8 @@ class FetchFileServerImpl(context: Context,
     private val fileResourceProviderMap = Collections.synchronizedMap(mutableMapOf<String, FileResourceProvider>())
     @Volatile
     private var isTerminated = false
+    @Volatile
+    private var isCleanedUp = false
     private var isForcedTerminated = false
     private var isStarted = false
     private val fileResourceServerDatabase = FetchFileResourceInfoDatabase(context.applicationContext, databaseName)
@@ -105,18 +107,29 @@ class FetchFileServerImpl(context: Context,
     }
 
     private fun processClient(clientSocket: Socket) {
-        if (!isTerminated) {
-            val fileResourceProvider = FetchFileResourceProvider(
-                    client = clientSocket,
-                    fileResourceProviderDelegate = fileResourceProviderDelegate,
-                    logger = logger,
-                    ioHandler = ioHandler,
-                    progressReportingInMillis = progressReportingInMillis,
-                    persistentTimeoutInMillis = persistentTimeoutInMillis,
-                    fileResolver = fileResolver
-            )
+        val fileResourceProvider: FetchFileResourceProvider? = synchronized(lock) {
+            if (isTerminated) {
+                try {
+                    clientSocket.close()
+                } catch (_: Exception) {
+                }
+                null
+            } else {
+                val provider = FetchFileResourceProvider(
+                        client = clientSocket,
+                        fileResourceProviderDelegate = fileResourceProviderDelegate,
+                        logger = logger,
+                        ioHandler = ioHandler,
+                        progressReportingInMillis = progressReportingInMillis,
+                        persistentTimeoutInMillis = persistentTimeoutInMillis,
+                        fileResolver = fileResolver
+                )
+                fileResourceProviderMap[provider.id] = provider
+                provider
+            }
+        }
+        if (fileResourceProvider != null) {
             try {
-                fileResourceProviderMap[fileResourceProvider.id] = fileResourceProvider
                 fileResourceProvider.execute()
             } catch (e: Exception) {
                 logger.e(TAG + "- ${e.message}")
@@ -232,6 +245,12 @@ class FetchFileServerImpl(context: Context,
     }
 
     private fun cleanUpServer() {
+        synchronized(lock) {
+            if (isCleanedUp) {
+                return
+            }
+            isCleanedUp = true
+        }
         try {
             if (!serverSocket.isClosed) {
                 serverSocket.close()

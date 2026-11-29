@@ -83,9 +83,11 @@ open class OkHttpDownloader @JvmOverloads constructor(
         try {
             var responseHeaders = okHttpResponse.headers.toMultimap()
             var code = okHttpResponse.code
-            if ((code == HttpURLConnection.HTTP_MOVED_TEMP
+            if (client.followRedirects
+                    && (code == HttpURLConnection.HTTP_MOVED_TEMP
                             || code == HttpURLConnection.HTTP_MOVED_PERM
-                            || code == HttpURLConnection.HTTP_SEE_OTHER) && getHeaderValue(responseHeaders, "Location") != null) {
+                            || code == HttpURLConnection.HTTP_SEE_OTHER)
+                    && getHeaderValue(responseHeaders, "Location") != null) {
                 val location = getHeaderValue(responseHeaders, "Location") ?: ""
                 val resolvedUrl = okHttpRequest.url.resolve(location)?.toString() ?: location
                 okHttpRequest = onPreClientExecute(client, getRedirectedServerRequest(request, resolvedUrl))

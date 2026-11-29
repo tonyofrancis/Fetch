@@ -38,6 +38,7 @@ class FetchFileResourceProvider(private val client: Socket,
         interrupt()
     }
     private val sessionId = UUID.randomUUID().toString()
+    @Volatile
     private var fileResource: FileResource? = null
 
     override fun execute() {
@@ -173,6 +174,7 @@ class FetchFileResourceProvider(private val client: Socket,
                         sendInvalidResponse(HttpURLConnection.HTTP_BAD_REQUEST)
                     }
                     clientRequest = null
+                    this.fileResource = null
                 }
             } catch (e: Exception) {
                 logger.e("FetchFileServerProvider - ${e.message}")

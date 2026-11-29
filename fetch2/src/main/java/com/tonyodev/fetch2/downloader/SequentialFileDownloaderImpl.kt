@@ -89,7 +89,12 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                     } else {
                         0L
                     }
-                    total = response.contentLength
+                    val hasContentRangeTotal = getContentRangeTotal(response.responseHeaders) != -1L
+                    total = if (response.code == HttpURLConnection.HTTP_PARTIAL && !hasContentRangeTotal && response.contentLength > -1L) {
+                        downloaded + response.contentLength
+                    } else {
+                        response.contentLength
+                    }
                     val seekPosition = if (response.code == HttpURLConnection.HTTP_PARTIAL) {
                         logger.d("FileDownloader resuming Download $download")
                         downloaded

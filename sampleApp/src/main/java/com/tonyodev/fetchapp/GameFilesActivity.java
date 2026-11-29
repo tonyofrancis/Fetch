@@ -165,7 +165,8 @@ public class GameFilesActivity extends AppCompatActivity {
         final Set<Integer> ids = fileProgressMap.keySet();
 
         for (int id : ids) {
-            currentProgress += fileProgressMap.getOrDefault(id, 0);
+            final Integer progress = fileProgressMap.get(id);
+            currentProgress += progress != null ? progress : 0;
         }
         currentProgress = (int) (((double) currentProgress / (double) totalProgress) * 100);
         return currentProgress;
@@ -175,7 +176,8 @@ public class GameFilesActivity extends AppCompatActivity {
         int count = 0;
         final Set<Integer> ids = fileProgressMap.keySet();
         for (int id : ids) {
-            int progress = fileProgressMap.getOrDefault(id, 0);
+            final Integer value = fileProgressMap.get(id);
+            int progress = value != null ? value : 0;
             if (progress == 100) {
                 count++;
             }

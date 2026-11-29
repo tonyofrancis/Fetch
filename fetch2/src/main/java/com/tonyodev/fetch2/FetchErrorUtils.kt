@@ -34,7 +34,7 @@ fun getErrorFromMessage(message: String?): Error {
         Error.REQUEST_WITH_ID_ALREADY_EXIST
     } else if (message.contains(EMPTY_RESPONSE_BODY, true)) {
         Error.EMPTY_RESPONSE_FROM_SERVER
-    } else if (message.contains(FNC, ignoreCase = true) || message.contains(ENOENT, ignoreCase = true)) {
+    } else if (message.equals(FNC, ignoreCase = true) || message.contains(ENOENT, ignoreCase = true)) {
         Error.FILE_NOT_CREATED
     } else if (message.contains(ETIMEDOUT, ignoreCase = true)
             || message.contains(CONNECTION_TIMEOUT, ignoreCase = true)

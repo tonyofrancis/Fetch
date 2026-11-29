@@ -121,26 +121,28 @@ open class FetchImpl(override val namespace: String,
                     }
                     val downloadPairs = fetchHandler.enqueue(requests)
                     downloadPairs.forEach { downloadPair ->
-                        val download = downloadPair.first
-                        when (download.status) {
-                            Status.ADDED -> {
-                                listenerCoordinator.mainListener.onAdded(download)
-                                logger.d("Added $download")
-                            }
-                            Status.QUEUED -> {
-                                val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
-                                downloadCopy.status = Status.ADDED
-                                listenerCoordinator.mainListener.onAdded(downloadCopy)
-                                logger.d("Added $download")
-                                listenerCoordinator.mainListener.onQueued(download, false)
-                                logger.d("Queued $download for download")
-                            }
-                            Status.COMPLETED -> {
-                                listenerCoordinator.mainListener.onCompleted(download)
-                                logger.d("Completed download $download")
-                            }
-                            else -> {
+                        if (downloadPair.second == Error.NONE) {
+                            val download = downloadPair.first
+                            when (download.status) {
+                                Status.ADDED -> {
+                                    listenerCoordinator.mainListener.onAdded(download)
+                                    logger.d("Added $download")
+                                }
+                                Status.QUEUED -> {
+                                    val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
+                                    downloadCopy.status = Status.ADDED
+                                    listenerCoordinator.mainListener.onAdded(downloadCopy)
+                                    logger.d("Added $download")
+                                    listenerCoordinator.mainListener.onQueued(download, false)
+                                    logger.d("Queued $download for download")
+                                }
+                                Status.COMPLETED -> {
+                                    listenerCoordinator.mainListener.onCompleted(download)
+                                    logger.d("Completed download $download")
+                                }
+                                else -> {
 
+                                }
                             }
                         }
                     }
