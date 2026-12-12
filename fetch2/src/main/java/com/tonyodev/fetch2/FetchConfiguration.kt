@@ -195,7 +195,7 @@ class FetchConfiguration private constructor(val appContext: Context,
 
         /** Allows Fetch to auto try downloading a request if the network connection was lost when the request
          * was being downloaded. The download will automatically resume when network connection is gained.
-         * Default is false.
+         * Default is true.
          * @param enabled enable or disable
          * @return Builder
          * */
@@ -241,7 +241,7 @@ class FetchConfiguration private constructor(val appContext: Context,
 
         /** Set the notification manager used by instances of Fetch created by this configuration.
          * Notifications are not enabled by default.
-         * See Java docs for FetchNotificationManager interface or DefaultNotificationManager class
+         * See Java docs for FetchNotificationManager interface or DefaultFetchNotificationManager class
          * to see its use.
          * @param fetchNotificationManager the notification manager. If null, notifications
          * are not enabled on the Fetch instances created by this configuration.
