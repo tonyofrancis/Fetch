@@ -2,6 +2,7 @@ package com.tonyodev.fetch2.fetch
 
 import com.tonyodev.fetch2core.isUriPath
 
+import android.content.Context
 import android.net.Uri
 
 import android.os.Handler
@@ -41,7 +42,9 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                        /** Identifies this instance's listeners in the shared ListenerCoordinator. */
                        private val listenerId: Int = UUID.randomUUID().hashCode(),
                        /** Shared by every instance on the namespace. Holds whether the app froze the queue. */
-                       private val liveSettings: LiveSettings = LiveSettings(namespace)) : FetchHandler {
+                       private val liveSettings: LiveSettings = LiveSettings(namespace),
+                       /** Used to read a content:// destination back. Without it such files are never read. */
+                       private val context: Context? = null) : FetchHandler {
 
     private val listenerSet = mutableSetOf<FetchListener>()
     /** Observers attached through this instance, so close() can release them from the shared coordinator. */
@@ -317,8 +320,14 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                         downloadInfo.status = Status.QUEUED
                         downloadInfo.error = defaultNoError
                     }
-                    if (downloadInfo.status == Status.COMPLETED && !storageResolver.fileExists(downloadInfo.file)) {
-                        if (createFileOnEnqueue) {
+                    // A completed download counts as gone when its file is missing, and also when the file is
+                    // there but empty: an app writing to a document has to create it before it enqueues, so
+                    // after the old document was deleted an empty one is all that exists.
+                    val fileIsGone = downloadInfo.status == Status.COMPLETED
+                            && (!storageResolver.fileExists(downloadInfo.file)
+                            || downloadInfo.total > 0 && isStoredFileEmpty(context, storageResolver, downloadInfo))
+                    if (fileIsGone) {
+                        if (createFileOnEnqueue && !storageResolver.fileExists(downloadInfo.file)) {
                             storageResolver.createFile(downloadInfo.file)
                         }
                         downloadInfo.downloaded = 0L

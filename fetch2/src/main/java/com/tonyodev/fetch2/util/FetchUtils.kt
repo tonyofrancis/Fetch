@@ -2,6 +2,7 @@
 
 package com.tonyodev.fetch2.util
 
+import android.content.Context
 import android.os.Looper
 import com.tonyodev.fetch2.database.DownloadInfo
 import com.tonyodev.fetch2.Download
@@ -184,6 +185,27 @@ internal fun stagedOutput(resolver: StorageResolver, download: Download): File =
 
 internal fun hasDownloadBytes(resolver: StorageResolver, download: Download): Boolean =
         resolver.fileExists(download.file) || download.downloaded > 0 && stagedOutput(resolver, download).isFile
+
+/**
+ * True when the file of [download] is known to hold no bytes. A file that cannot be read counts as not
+ * empty, so the caller keeps treating it as it did before.
+ */
+internal fun isStoredFileEmpty(context: Context?, resolver: StorageResolver, download: Download): Boolean {
+    return try {
+        val uri = download.fileUri
+        val input = when {
+            resolver is ReadableStorageResolver -> resolver.openInputStream(download.file)
+            uri.scheme == "content" -> context?.contentResolver?.openInputStream(uri)
+            else -> {
+                val file = File(download.file)
+                return file.isFile && file.length() == 0L
+            }
+        }
+        input?.use { it.read() == -1 } ?: false
+    } catch (_: Exception) {
+        false
+    }
+}
 
 internal fun clearSavedSlices(id: Int, dir: String) {
     File(dir).listFiles()?.forEach { file ->

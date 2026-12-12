@@ -200,7 +200,8 @@ object FetchModulesBuilder {
                 prioritySort = fetchConfiguration.prioritySort,
                 createFileOnEnqueue = fetchConfiguration.createFileOnEnqueue,
                 listenerId = handlerListenerId,
-                liveSettings = holder.liveSettings)
+                liveSettings = holder.liveSettings,
+                context = fetchConfiguration.appContext)
 
         init {
             listenerId = if (fetchConfiguration.fetchHandler == null) handlerListenerId else null

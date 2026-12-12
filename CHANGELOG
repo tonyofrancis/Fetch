@@ -1,3 +1,8 @@
+Unreleased (after 3.5.2)
+1. Enqueueing a completed download again over a file that exists but is empty downloads it again. It used to
+   be reported as complete with a 0 byte file. This is what happens when an app deletes a finished
+   document, creates it again and enqueues the same request (#553).
+
 Androidx version 3.5.2
 1. A database error during Fetch's startup clean-up is logged instead of being thrown on the background
    thread, where it crashed the app. The clean-up runs again with the next instance on the namespace.

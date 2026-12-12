@@ -502,4 +502,46 @@ class AuditRegressionTest {
             com.tonyodev.fetch2.onBackground { if (!real.isClosed) real.close() }
         }
     }
+
+    /**
+     * Regression (#553): enqueueing a completed download again over a new, empty file reported it complete
+     * and left the file at 0 bytes. Apps writing to a document must create it before they enqueue, so the
+     * empty file is always there.
+     */
+    @Test
+    fun completedDownloadEnqueuedAgainOverAnEmptyFileIsDownloadedAgain() {
+        val content = randomBytes(60_000, seed = 41)
+        val h = start(ContentDispatcher(content, supportsRanges = true), Downloader.FileDownloaderType.PARALLEL)
+        val target = File(h.file("again.mp3"))
+        val url = server.url("/again").toString()
+        val first = h.enqueue(Request(url, target.absolutePath))
+        assertEquals(Status.COMPLETED, h.awaitStatus(first.id, Status.COMPLETED, Status.FAILED).status)
+
+        assertTrue(target.delete())
+        assertTrue(target.createNewFile())
+        val second = h.enqueue(Request(url, target.absolutePath))
+
+        h.awaitMain(8_000, "the empty file to be downloaded again") { target.length() == content.size.toLong() }
+        assertEquals(Status.COMPLETED, h.awaitStatus(second.id, Status.COMPLETED, Status.FAILED).status)
+        assertArrayEquals(content, target.readBytes())
+    }
+
+    /** A completed download whose file still holds its bytes is not fetched again when it is enqueued again. */
+    @Test
+    fun completedDownloadEnqueuedAgainOverItsFileIsNotDownloadedAgain() {
+        val content = randomBytes(20_000, seed = 42)
+        val h = start(ContentDispatcher(content, supportsRanges = true))
+        val target = File(h.file("kept.bin"))
+        val url = server.url("/kept").toString()
+        val first = h.enqueue(Request(url, target.absolutePath))
+        assertEquals(Status.COMPLETED, h.awaitStatus(first.id, Status.COMPLETED, Status.FAILED).status)
+        val requestsBefore = server.requestCount
+
+        val second = h.enqueue(Request(url, target.absolutePath))
+        pumpFor(1_500)
+
+        assertEquals(Status.COMPLETED, h.get(second.id)?.status)
+        assertEquals(requestsBefore, server.requestCount)
+        assertArrayEquals(content, target.readBytes())
+    }
 }
