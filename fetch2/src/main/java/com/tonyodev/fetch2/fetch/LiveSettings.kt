@@ -11,6 +11,10 @@ class LiveSettings(val namespace: String) {
     @Volatile
     var isQueueFrozen: Boolean = false
 
+    /** The handler that froze the queue, so that closing it releases the freeze for the namespace. */
+    @Volatile
+    var queueFreezeOwner: Any? = null
+
     fun execute(func: (LiveSettings) -> Unit) {
         synchronized(lock) {
             func(this)

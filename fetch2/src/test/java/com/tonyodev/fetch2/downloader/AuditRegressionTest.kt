@@ -6,6 +6,7 @@ import com.tonyodev.fetch2.ContentDispatcher
 import com.tonyodev.fetch2.Download
 import com.tonyodev.fetch2.EnqueueAction
 import com.tonyodev.fetch2.Error
+import com.tonyodev.fetch2.Fetch
 import com.tonyodev.fetch2.FetchConfiguration
 import com.tonyodev.fetch2.FetchTestHarness
 import com.tonyodev.fetch2.HttpUrlConnectionDownloader
@@ -135,6 +136,49 @@ class AuditRegressionTest {
 
         h.fetch.unfreeze()
         assertEquals(Status.COMPLETED, h.awaitStatus(request.id, Status.COMPLETED, Status.FAILED).status)
+    }
+
+    /**
+     * Regression: the freeze is shared by the namespace, so an instance that froze the queue and closed
+     * without unfreezing left the other instances with a queue that nothing they did could start.
+     */
+    @Test
+    fun closingTheInstanceThatFrozeTheQueueReleasesTheFreeze() {
+        val content = randomBytes(40_000, seed = 44)
+        val h = start(ContentDispatcher(content, supportsRanges = true))
+        val freezer = Fetch.getInstance(FetchConfiguration.Builder(h.context).setNamespace(h.namespace).build())
+        freezer.freeze()
+        pumpFor(300)
+        freezer.close()
+
+        val request = h.enqueue(Request(server.url("/released").toString(), h.file("released.bin")))
+
+        assertEquals(Status.COMPLETED, h.awaitStatus(request.id, Status.COMPLETED, Status.FAILED).status)
+    }
+
+    /** Regression: a redirect to another port of the same host still carried the Authorization header. */
+    @Test
+    fun authorizationIsNotSentToAnotherPortOnRedirect() {
+        val content = randomBytes(5_000, seed = 45)
+        val other = MockWebServer()
+        other.dispatcher = ContentDispatcher(content, supportsRanges = true)
+        other.start()
+        try {
+            val target = "http://127.0.0.1:${other.port}/file"
+            val h = start(object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    MockResponse().setResponseCode(302).setHeader("Location", target)
+            })
+            val url = "http://127.0.0.1:${server.port}/start"
+
+            val request = h.enqueue(Request(url, h.file("cross-port.bin")).apply { addHeader("Authorization", "Bearer secret") })
+
+            assertEquals(Status.COMPLETED, h.awaitStatus(request.id, Status.COMPLETED, Status.FAILED).status)
+            assertEquals("Bearer secret", server.takeRequest().getHeader("Authorization"))
+            assertEquals(null, other.takeRequest().getHeader("Authorization"))
+        } finally {
+            other.shutdown()
+        }
     }
 
     /**
@@ -287,7 +331,9 @@ class AuditRegressionTest {
         val second = h.enqueue(Request(server.url("/two").toString(), path).apply { enqueueAction = EnqueueAction.INCREMENT_FILE_NAME })
 
         assertTrue("second=${second.file}", second.file != first.file)
-        assertEquals(false, File(path).exists())
+        // The queued owner keeps the empty placeholder: it may already have opened it, and deleting it
+        // would leave that download writing to a file that is no longer on disk.
+        assertEquals(0L, File(path).length())
         h.fetch.unfreeze()
         assertEquals(Status.COMPLETED, h.awaitStatus(first.id, Status.COMPLETED, Status.FAILED).status)
         assertEquals(Status.COMPLETED, h.awaitStatus(second.id, Status.COMPLETED, Status.FAILED).status)

@@ -184,6 +184,12 @@ Fixes from a full-library audit
 111. A download begun by the parallel downloader and continued by the sequential one restarts instead of
      resuming over a file with gaps, and the parallel temp files are removed.
 112. FetchFileServerDownloader no longer opens an extra whole-file request to the peer before every download.
+113. Closing the Fetch instance that froze the queue now releases the freeze, so other instances on the
+     namespace are not left with a queue that cannot start.
+114. HttpUrlConnectionDownloader also drops the Authorization header when a redirect changes the port or the
+     protocol (http <-> https) on the same host.
+115. EnqueueAction.INCREMENT_FILE_NAME never cleans up a content:// document after a failed enqueue, and no longer
+     deletes the file of a queued or running download while looking for a free name.
 
 Androidx version 3.4.1
 1. Fix for slow download start on Android 14+. Removed dependency on broadcast receiver

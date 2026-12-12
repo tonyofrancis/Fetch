@@ -29,36 +29,71 @@ Features
 * Storage Access Framework, Content Provider and URI support.
 * And more...
 
+Requirements
+------------
+
+* Android 6.0 (API 23) or newer. `minSdk` is 23 from version 3.5.0.
+* Your app must compile against SDK 36 or newer (`compileSdk 36`).
+* AndroidX.
+
+What's new in 3.5.0
+-------------------
+
+Version 3.5.0 is a large bug-fix release: over 100 fixes to the download engine, networking,
+the database, notifications, RxFetch and the FetchFileServer. The full list is in the
+[CHANGELOG](CHANGELOG). Changes you may need to act on when upgrading from 3.4.x:
+
+* `minSdk` is now 23 and apps need `compileSdk 36`.
+* Fetch instances that use the same namespace share one download queue. The queue's settings
+  (concurrent limit, downloaders, network type) come from the first configuration used for
+  that namespace.
+* Redirects: `HttpUrlConnectionDownloader` no longer follows redirects when
+  `HttpUrlConnectionPreferences.followsRedirect` is `false`, and `OkHttpDownloader` no longer
+  follows them for a client built with `followRedirects(false)`. `HttpUrlConnectionDownloader`
+  does not send the `Authorization` header to a different host after a redirect.
+* `HttpUrlConnectionDownloader` asks servers for uncompressed content (`Accept-Encoding: identity`)
+  unless your request sets its own `Accept-Encoding` header.
+* A database manager you pass to `FetchConfiguration.Builder.setDatabaseManager` is no longer
+  closed by Fetch. Close it yourself when you are done with it.
+* `freeze()` now holds the queue until `unfreeze()` is called.
+* A download that is replaced by a new request for the same file is reported through
+  `FetchListener.onDeleted`.
+* `RxFetch` has a new `enqueueBatch` method. Classes that implement `RxFetch` must add it.
+
 Prerequisites
 -------------
 
-If you are saving downloads outside of your application's sandbox, you will need to
-add the following storage permissions to your application's manifest. For Android SDK version
-23(M) and above, you will also need to explicitly request these permissions from the user.
-
-```xml
-<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
-<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
-```
-Also, as you are going to use Internet to download files. We need to add the Internet access permissions
-in the Manifest.
+Fetch needs the Internet permission to download files. Add it to your application's manifest.
 
 ```xml
 <uses-permission android:name="android.permission.INTERNET"/>
 ```
 
+Files saved inside your application's own directories need no storage permission. To save
+downloads elsewhere on Android 10 (API 29) and above, use the Storage Access Framework or
+MediaStore and give Fetch the `content://` uri as the request's file. On Android 9 (API 28)
+and below, saving outside your application's directories needs the storage permissions, which
+you must also request from the user at runtime.
+
+```xml
+<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+```
+
 How to use Fetch
 ----------------
 
-Using Fetch is easy! Just add the following to your project's `build.gradle` file. In newer Android
-Studio projects add this to `settings.gradle`
+Using Fetch is easy! Add the JitPack repository to your project's `settings.gradle` file.
 ```groovy
-allprojects {
+dependencyResolutionManagement {
     repositories {
+        google()
+        mavenCentral()
         maven { url 'https://jitpack.io' }
     }
 }
 ```
+Older projects that list repositories in the root `build.gradle` add it to `allprojects { repositories { } }` instead.
 
 Add the Gradle dependency to your application's build.gradle file.
 ```groovy
@@ -76,14 +111,14 @@ public class TestActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
- FetchConfiguration fetchConfiguration = new FetchConfiguration.Builder(this)
+        FetchConfiguration fetchConfiguration = new FetchConfiguration.Builder(this)
                 .setDownloadConcurrentLimit(3)
                 .build();
 
         fetch = Fetch.Impl.getInstance(fetchConfiguration);
 
-        String url = "http:www.example.com/test.txt";
-        String file = "/downloads/test.txt";
+        String url = "https://www.example.com/test.txt";
+        String file = getFilesDir() + "/downloads/test.txt";
         
         final Request request = new Request(url, file);
         request.setPriority(Priority.HIGH);
@@ -165,7 +200,7 @@ fetch.removeListener(fetchListener);
 
 Fetch supports pausing and resuming downloads using the request's id.
 A request's id is a unique identifier that maps a request to a Fetch Download.
-A download returned by Fetch will have have an id that matches the request id that
+A download returned by Fetch will have an id that matches the request id that
 started the download.
 
 ```java
@@ -200,7 +235,7 @@ fetch.getDownloadsWithStatus(Status.DOWNLOADING, new Func<List<? extends Downloa
 });
 
 // You can also access grouped downloads
-int groupId = 52687447745;
+int groupId = 526874477;
 fetch.getDownloadsInGroup(groupId, new Func<List<? extends Download>>() {
     @Override
       public void call(List<? extends Download> downloads) {
@@ -257,10 +292,10 @@ RxFetch makes it super easy to enqueue download requests and query downloads usi
 
 ```java
 FetchConfiguration fetchConfiguration = new FetchConfiguration.Builder(this).build();
-Rxfetch rxFetch = RxFetch.Impl.getInstance(fetchConfiguration);
+RxFetch rxFetch = RxFetch.Impl.getInstance(fetchConfiguration);
 
 rxFetch.getDownloads()
-        .asFlowable()
+        .getFlowable()
         .subscribe(new Consumer<List<Download>>() {
             @Override
             public void accept(List<Download> downloads) throws Exception {
@@ -281,8 +316,7 @@ FetchFileServer
 Introducing the FetchFileServer. The FetchFileServer is a lightweight TCP File Server that acts like
 an HTTP file server designed specifically to share files between Android devices. You can host file resources
 with the FetchFileServer on one device and have to Fetch download Files from the server
-on another device. See the sample app for more information. Wiki on FetchFileServer will be
-added in the coming days.
+on another device. See the sample app for more information.
 
 Start using FetchFileServer by adding the gradle dependency to your application's build.gradle file.
  
@@ -307,7 +341,7 @@ public class TestActivity extends AppCompatActivity {
         File file = new File("/downloads/testfile.txt");
         FileResource fileResource = new FileResource();
         fileResource.setFile(file.getAbsolutePath());
-        fileResource.setLength(file.length());
+        fileResource.setLength(file.length()); //optional from 3.5.0: read from the file when not set
         fileResource.setName("testfile.txt");
         fileResource.setId(UUID.randomUUID().hashCode());
         
@@ -338,11 +372,11 @@ public class TestActivity extends AppCompatActivity {
         fetch = Fetch.Impl.getInstance(fetchConfiguration);
         fetch.addListener(fetchListener);
 
-        String file = "/downloads/sample.txt";
-        String url = new FetchFileServerUrlBuilder()
+        String file = getFilesDir() + "/downloads/sample.txt";
+        String url = new FetchFileServerUriBuilder()
                 .setHostInetAddress("127.0.0.1", 6886) //file server ip and port
                 .setFileResourceIdentifier("testfile.txt") //file resource name or id
-                .create();
+                .toString();
         Request request = new Request(url, file);
         fetch.enqueue(request, request1 -> {
             //Request enqueued for download

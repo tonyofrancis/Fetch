@@ -68,7 +68,7 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         var httpUrl = URL(request.url)
         var client = httpUrl.openConnection() as HttpURLConnection
         try {
-            val originalHost = httpUrl.host
+            val originalUrl = httpUrl
             onPreClientExecute(client, request)
             prepareClient(client, request)
             client.connect()
@@ -85,9 +85,10 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
                 // Resolve against the current url: a relative Location made URL(...) throw.
                 httpUrl = URL(httpUrl, location)
                 client = httpUrl.openConnection() as HttpURLConnection
-                // The Authorization header belongs to the host the app addressed. Sending it to another host
-                // leaks it, and signed storage urls reject a request that carries two kinds of credentials.
-                val redirectRequest = if (httpUrl.host.equals(originalHost, ignoreCase = true)) {
+                // The Authorization header belongs to the origin the app addressed (scheme, host and port).
+                // Sending it elsewhere leaks it (in clear text on an https to http redirect), and signed
+                // storage urls reject a request that carries two kinds of credentials.
+                val redirectRequest = if (isSameOrigin(httpUrl, originalUrl)) {
                     request
                 } else {
                     getRequestWithoutAuthorization(request)
@@ -156,6 +157,14 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
             // and parallel slices. Downloads need the bytes as stored.
             client.setRequestProperty("Accept-Encoding", "identity")
         }
+    }
+
+    private fun isSameOrigin(first: URL, second: URL): Boolean {
+        val firstPort = if (first.port == -1) first.defaultPort else first.port
+        val secondPort = if (second.port == -1) second.defaultPort else second.port
+        return first.protocol.equals(second.protocol, ignoreCase = true)
+                && first.host.equals(second.host, ignoreCase = true)
+                && firstPort == secondPort
     }
 
     private fun getRequestWithoutAuthorization(request: Downloader.ServerRequest): Downloader.ServerRequest {

@@ -318,21 +318,33 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
      * owned by a download are held as placeholders until a free one is found.
      */
     private fun reserveIncrementedFile(file: String): String {
-        val placeholders = mutableListOf<String>()
-        var candidate = storageResolver.createFile(file, true)
-        while (fetchDatabaseManagerWrapper.getByFile(candidate) != null && !placeholders.contains(candidate)
-                && placeholders.size < MAX_INCREMENT_ATTEMPTS) {
-            placeholders.add(candidate)
-            candidate = storageResolver.createFile(file, true)
+        // Only plain files get a new name. For a content:// uri the resolver hands back the same document,
+        // which existed before this enqueue, so it is never a placeholder and never cleaned up.
+        if (isUriPath(file) && Uri.parse(file).scheme != "file") {
+            return storageResolver.createFile(file, true)
         }
-        placeholders.filter { it != candidate }.forEach {
-            try {
-                storageResolver.deleteFile(it)
-            } catch (e: Exception) {
-                logger.e("Failed to delete placeholder file $it", e)
+        val placeholders = mutableListOf<Pair<String, Status>>()
+        var candidate = storageResolver.createFile(file, true)
+        var owner = fetchDatabaseManagerWrapper.getByFile(candidate)
+        while (owner != null && placeholders.none { it.first == candidate }
+                && placeholders.size < MAX_INCREMENT_ATTEMPTS) {
+            placeholders.add(Pair(candidate, owner.status))
+            candidate = storageResolver.createFile(file, true)
+            owner = fetchDatabaseManagerWrapper.getByFile(candidate)
+        }
+        placeholders.filter { it.first != candidate }.forEach { (placeholder, ownerStatus) ->
+            // A download that is queued or running may have opened the placeholder already. Deleting it
+            // would leave that download writing to a file that is no longer on disk, so it keeps the
+            // (empty) file, which it was about to create anyway.
+            if (ownerStatus != Status.QUEUED && ownerStatus != Status.DOWNLOADING && ownerStatus != Status.ADDED) {
+                try {
+                    storageResolver.deleteFile(placeholder)
+                } catch (e: Exception) {
+                    logger.e("Failed to delete placeholder file $placeholder", e)
+                }
             }
         }
-        if (fetchDatabaseManagerWrapper.getByFile(candidate) == null) {
+        if (owner == null) {
             reservedFiles.add(candidate)
         }
         return candidate
@@ -400,6 +412,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
 
     override fun freeze() {
         liveSettings.isQueueFrozen = true
+        liveSettings.queueFreezeOwner = this
         requeueActiveDownloadsAfter {
             priorityListProcessor.pause()
             downloadManager.cancelAll()
@@ -429,6 +442,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
 
     override fun unfreeze() {
         liveSettings.isQueueFrozen = false
+        liveSettings.queueFreezeOwner = null
         priorityListProcessor.resume()
     }
 
@@ -844,6 +858,11 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             listenerCoordinator.cancelOnGoingNotifications(fetchNotificationManager)
             // It was registered when the manager was created and nothing ever unregistered it.
             fetchNotificationManager.unregisterBroadcastReceiver()
+        }
+        // The freeze flag is shared by the namespace. An instance that froze the queue and closed without
+        // unfreezing would leave the other instances with a queue nothing they do can start.
+        if (liveSettings.queueFreezeOwner === this) {
+            unfreeze()
         }
         // The queue and download manager are shared by every instance on this namespace. They are stopped
         // (and interrupted downloads re-queued) when the last instance releases the namespace.
