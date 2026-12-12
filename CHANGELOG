@@ -1,4 +1,4 @@
-Unreleased (after 3.5.1)
+Androidx version 3.5.2
 1. A database error during Fetch's startup clean-up is logged instead of being thrown on the background
    thread, where it crashed the app. The clean-up runs again with the next instance on the namespace.
 2. A download whose downloader cannot be created (for example a custom Downloader or StorageResolver that

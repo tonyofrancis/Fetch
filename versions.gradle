@@ -32,6 +32,6 @@ ext {
     espresso_version = '3.7.0'
 
     // Published library version
-    library_version = '3.5.1'
-    library_version_code = 86
+    library_version = '3.5.2'
+    library_version_code = 87
 }
