@@ -230,7 +230,9 @@ Run `./gradlew testDebugUnitTest` before proposing any change. It needs no devic
 
 ## Known stale or odd things (verify before relying on them)
 
-- `.travis.yml` targets an old SDK/emulator matrix and Travis CI is likely inactive. There is no GitHub Actions workflow.
+- CI is the GitHub Actions workflow `.github/workflows/ci.yml`: it builds every module, runs the unit tests and
+  compiles the instrumented tests on JDK 21. It does not run instrumented tests (no emulator). `.travis.yml` is a
+  stale leftover that targets an old SDK/emulator matrix.
 - The parallel downloader learns the file size from a `bytes=0-0` request (HTTP) but sends FetchFileServer an
   open-ended range: the file server's `rangeEnd` is exclusive and its length is the bytes it sends.
 - minSdk is 23: check new JDK APIs against it (`./gradlew :fetch2core:lintDebug`, issue `NewApi`). For example

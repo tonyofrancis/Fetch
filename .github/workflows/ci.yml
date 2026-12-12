@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [v3.0x, v3.1]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Robolectric needs JDK 21 to run tests against SDK 36. The build itself needs 17 or newer.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Unit tests run on the JVM with Robolectric, so no emulator is needed.
+      - name: Build and run unit tests
+        run: ./gradlew assembleDebug testDebugUnitTest --continue
+
+      - name: Build release libraries and compile instrumented tests
+        run: ./gradlew assembleRelease assembleDebugAndroidTest
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
