@@ -108,6 +108,79 @@ class FileServerEndToEndTest {
         }
     }
 
+    /**
+     * Regression: resuming a sequential file server download counted the saved offset twice (total became
+     * downloaded + file size), so it finished short of its "total" and failed as incomplete.
+     */
+    @Test
+    fun resumesAPartialDownloadFromTheFileServer() {
+        val content = randomBytes(400_000, seed = 21)
+        share("resume.bin", content, id = 4004)
+        val namespace = "resume-${System.nanoTime()}"
+        val target = File(File(harness.context.filesDir, namespace).apply { mkdirs() }, "resume.bin")
+        val saved = 150_000
+        target.writeBytes(content.copyOfRange(0, saved))
+        val url = FetchFileServerUriBuilder()
+            .setHostInetAddress("127.0.0.1", server.port)
+            .setFileResourceIdentifier(4004)
+            .toString()
+        val info = newDownloadInfo(url, target.absolutePath, namespace).apply {
+            status = Status.QUEUED
+            downloaded = saved.toLong()
+            total = content.size.toLong()
+        }
+        val database = newDatabaseManager(harness.context, namespace)
+        onBackground { database.insert(info); database.close() }
+
+        val resumed = FetchTestHarness(namespace = namespace)
+        try {
+            val result = AtomicReference<Download?>()
+            resumed.awaitMain(timeoutMillis = 20_000, message = "resumed file server download") {
+                val done = AtomicBoolean(false)
+                resumed.fetch.getDownload(info.id) { result.set(it); done.set(true) }
+                while (!done.get()) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    Thread.sleep(5)
+                }
+                result.get()?.status == Status.COMPLETED || result.get()?.status == Status.FAILED
+            }
+            val download = result.get()!!
+
+            assertEquals("error=${download.error}", Status.COMPLETED, download.status)
+            assertEquals(content.size.toLong(), download.total)
+            assertArrayEquals(content, target.readBytes())
+        } finally {
+            resumed.close()
+        }
+    }
+
+    /** Regression: a resource added without a length was served, and saved by clients, as an empty file. */
+    @Test
+    fun resourceAddedWithoutALengthIsServedInFull() {
+        val content = randomBytes(60_000, seed = 22)
+        val source = File(harness.dir, "source-nolength.bin").apply { writeBytes(content) }
+        server.addFileResource(FileResource().apply {
+            id = 6006
+            name = "nolength.bin"
+            file = source.absolutePath
+        })
+        harness.awaitMain(message = "resource registered") {
+            val found = AtomicReference<Boolean?>()
+            server.containsFileResource(6006) { found.set(it) }
+            val deadline = System.currentTimeMillis() + 2_000
+            while (found.get() == null && System.currentTimeMillis() < deadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            found.get() == true
+        }
+
+        val download = downloadFromServer(6006, harness.file("nolength.bin"))
+
+        assertEquals("error=${download.error}", Status.COMPLETED, download.status)
+        assertArrayEquals(content, File(download.file).readBytes())
+    }
+
     /** Regression: names with quotes produced invalid catalog JSON, breaking the catalog for every client. */
     @Test
     fun catalogIsValidJsonForNamesWithQuotes() {

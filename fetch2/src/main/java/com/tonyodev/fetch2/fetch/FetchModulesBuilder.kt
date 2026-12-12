@@ -103,7 +103,8 @@ object FetchModulesBuilder {
             }
         }
         return Holder(newHandlerWrapper, databaseManagerWrapper, downloadProvider, groupInfoProvider, mainUIHandler,
-                downloadManagerCoordinator, listenerCoordinator, networkInfoProvider, downloadManager, priorityListProcessor)
+                downloadManagerCoordinator, listenerCoordinator, networkInfoProvider, downloadManager, priorityListProcessor,
+                liveSettings, fetchConfiguration.fetchDatabaseManager == null)
     }
 
     fun removeNamespaceInstanceReference(namespace: String) {
@@ -117,7 +118,12 @@ object FetchModulesBuilder {
                     holder.listenerCoordinator.clearAll()
                     holder.listenerCoordinator.close()
                     holder.groupInfoProvider.clear()
-                    holder.fetchDatabaseManagerWrapper.close()
+                    // A manager the app supplied belongs to the app, like a background handler it supplied.
+                    // Closing it made the configuration unusable: the next instance built from it got a
+                    // closed database and every call failed.
+                    if (holder.ownsDatabaseManager) {
+                        holder.fetchDatabaseManagerWrapper.close()
+                    }
                     holder.downloadManagerCoordinator.clearAll()
                     holder.networkInfoProvider.unregisterAllNetworkChangeListeners()
                     holderMap.remove(namespace)
@@ -159,7 +165,9 @@ object FetchModulesBuilder {
                       val listenerCoordinator: ListenerCoordinator,
                       val networkInfoProvider: NetworkInfoProvider,
                       val downloadManager: DownloadManager,
-                      val priorityListProcessor: PriorityListProcessor<Download>)
+                      val priorityListProcessor: PriorityListProcessor<Download>,
+                      val liveSettings: LiveSettings = LiveSettings(handlerWrapper.namespace),
+                      val ownsDatabaseManager: Boolean = true)
 
     /** What one Fetch instance needs. Everything except the FetchHandler is shared by the namespace. */
     class Modules(val fetchConfiguration: FetchConfiguration, holder: Holder) {
@@ -191,7 +199,8 @@ object FetchModulesBuilder {
                 groupInfoProvider = holder.groupInfoProvider,
                 prioritySort = fetchConfiguration.prioritySort,
                 createFileOnEnqueue = fetchConfiguration.createFileOnEnqueue,
-                listenerId = handlerListenerId)
+                listenerId = handlerListenerId,
+                liveSettings = holder.liveSettings)
 
         init {
             listenerId = if (fetchConfiguration.fetchHandler == null) handlerListenerId else null

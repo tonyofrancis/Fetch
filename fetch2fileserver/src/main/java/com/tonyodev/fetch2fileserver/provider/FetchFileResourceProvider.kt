@@ -312,7 +312,9 @@ class FetchFileResourceProvider(private val client: Socket,
     }
 
     override fun isServingFileResource(fileResource: FileResource): Boolean {
-        return this.fileResource?.equals(fileResource) ?: false
+        // By id, like the database delete. Full equality also compares the md5 the server filled in, so
+        // removing with a fresh FileResource deleted the row but left the transfer in progress running.
+        return this.fileResource?.id == fileResource.id
     }
 
 }

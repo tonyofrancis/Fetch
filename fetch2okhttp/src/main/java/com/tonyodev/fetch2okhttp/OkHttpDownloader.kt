@@ -85,7 +85,9 @@ open class OkHttpDownloader @JvmOverloads constructor(
         try {
             var responseHeaders = okHttpResponse.headers.toMultimap()
             var code = okHttpResponse.code
-            if ((code == HttpURLConnection.HTTP_MOVED_TEMP
+            // OkHttp follows redirects itself. This extra hop is only for one it declined, and never for a
+            // client built with followRedirects(false), whose redirects used to be followed here anyway.
+            if (client.followRedirects && (code == HttpURLConnection.HTTP_MOVED_TEMP
                             || code == HttpURLConnection.HTTP_MOVED_PERM
                             || code == HttpURLConnection.HTTP_SEE_OTHER) && getHeaderValue(responseHeaders, "Location") != null) {
                 val location = getHeaderValue(responseHeaders, "Location") ?: ""

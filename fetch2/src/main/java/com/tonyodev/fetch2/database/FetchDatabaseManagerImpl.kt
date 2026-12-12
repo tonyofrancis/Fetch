@@ -103,7 +103,12 @@ class FetchDatabaseManagerImpl(context: Context,
         throwExceptionIfClosed()
         try {
             database.beginTransaction()
-
+        } catch (e: SQLiteException) {
+            // No transaction was opened, so there is none to end.
+            logger.e("DatabaseManager exception", e)
+            return
+        }
+        try {
             database.execSQL("UPDATE ${DownloadDatabase.TABLE_NAME} SET "
                     + "${DownloadDatabase.COLUMN_DOWNLOADED} = ?, "
                     + "${DownloadDatabase.COLUMN_TOTAL} = ?, "
@@ -119,11 +124,12 @@ class FetchDatabaseManagerImpl(context: Context,
             database.setTransactionSuccessful()
         } catch (e: SQLiteException) {
             logger.e("DatabaseManager exception", e)
-        }
-        try {
-            database.endTransaction()
-        } catch (e: SQLiteException) {
-            logger.e("DatabaseManager exception", e)
+        } finally {
+            try {
+                database.endTransaction()
+            } catch (e: SQLiteException) {
+                logger.e("DatabaseManager exception", e)
+            }
         }
     }
 
@@ -161,7 +167,13 @@ class FetchDatabaseManagerImpl(context: Context,
 
     override fun get(ids: List<Int>): List<DownloadInfo?> {
         throwExceptionIfClosed()
-        val downloads = requestDatabase.requestDao().get(ids)
+        // SQLite binds at most 999 variables per statement before 3.32 (Android 10 and older).
+        val dao = requestDatabase.requestDao()
+        val downloads = if (ids.size <= MAX_SQL_VARIABLES) {
+            dao.get(ids)
+        } else {
+            ids.chunked(MAX_SQL_VARIABLES).flatMap { dao.get(it) }
+        }
         sanitize(downloads)
         return downloads
     }
@@ -375,3 +387,5 @@ class FetchDatabaseManagerImpl(context: Context,
     }
 
 }
+
+private const val MAX_SQL_VARIABLES = 900

@@ -30,14 +30,12 @@ class OkHttpDownloaderTest {
         override val isInterrupted: Boolean = false
     }
 
-    /** Regression: with followRedirects(false) the manual redirect re-requested the original url. */
     @Test
-    fun manualRedirectFollowsTheLocationHeader() {
+    fun redirectFollowsTheLocationHeader() {
         server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/moved/file.bin"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
         server.start()
-        val client = OkHttpClient.Builder().followRedirects(false).build()
-        val downloader = OkHttpDownloader(client, Downloader.FileDownloaderType.SEQUENTIAL)
+        val downloader = OkHttpDownloader(Downloader.FileDownloaderType.SEQUENTIAL)
 
         val response = downloader.execute(request(server.url("/original").toString()), neverInterrupted)!!
 
@@ -45,6 +43,22 @@ class OkHttpDownloaderTest {
         assertEquals("hello", response.byteStream!!.bufferedReader().readText())
         assertEquals("/original", server.takeRequest().path)
         assertEquals("/moved/file.bin", server.takeRequest().path)
+        downloader.disconnect(response)
+    }
+
+    /** Regression: a client built with followRedirects(false) had its redirects followed by the downloader. */
+    @Test
+    fun redirectIsNotFollowedWhenTheClientDisablesRedirects() {
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/moved/file.bin"))
+        server.start()
+        val client = OkHttpClient.Builder().followRedirects(false).build()
+        val downloader = OkHttpDownloader(client, Downloader.FileDownloaderType.SEQUENTIAL)
+
+        val response = downloader.execute(request(server.url("/original").toString()), neverInterrupted)!!
+
+        assertEquals(302, response.code)
+        assertEquals(false, response.isSuccessful)
+        assertEquals(1, server.requestCount)
         downloader.disconnect(response)
     }
 

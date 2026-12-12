@@ -107,6 +107,13 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
             } catch (_: Exception) {
 
             }
+            if (contentLength != serverResponse.contentLength) {
+                // Say that contentLength is now the file's total size. Without it a resumed sequential
+                // download read a 206 with no Content-Range as "contentLength more bytes to come", counted
+                // the offset twice and failed as incomplete.
+                responseHeaders["Content-Range"] =
+                        listOf("bytes ${fileRequest.rangeStart}-${contentLength - 1}/$contentLength")
+            }
             if (!responseHeaders.containsKey("Content-MD5")) {
                 responseHeaders["Content-MD5"] = listOf(serverResponse.md5)
             }
@@ -255,11 +262,9 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
         Extras.emptyExtras
     }
 
+    // No probe request. It opened a whole-file request to the peer before every download, and
+    // getRequestFileDownloaderType ignores the answer.
     override fun getRequestSupportedFileDownloaderTypes(request: Downloader.ServerRequest): Set<Downloader.FileDownloaderType> =
-        try {
-            getRequestSupportedFileDownloaderTypes(request, this)
-        } catch (e: Exception) {
-            mutableSetOf(fileDownloaderType)
-        }
+        mutableSetOf(fileDownloaderType)
 
 }

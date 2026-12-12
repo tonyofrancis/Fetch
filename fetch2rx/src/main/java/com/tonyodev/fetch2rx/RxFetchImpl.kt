@@ -2,6 +2,7 @@ package com.tonyodev.fetch2rx
 
 import android.os.Handler
 import com.tonyodev.fetch2.*
+import com.tonyodev.fetch2.database.DownloadInfo
 import com.tonyodev.fetch2.exception.FetchException
 import com.tonyodev.fetch2.fetch.FetchHandler
 import com.tonyodev.fetch2.fetch.FetchModulesBuilder.Modules
@@ -17,14 +18,19 @@ import com.tonyodev.fetch2rx.util.toConvertible
 import io.reactivex.Flowable
 import io.reactivex.android.schedulers.AndroidSchedulers
 
-open class RxFetchImpl(override val namespace: String,
+open class RxFetchImpl @JvmOverloads constructor(override val namespace: String,
                        override val fetchConfiguration: FetchConfiguration,
                        private val handlerWrapper: HandlerWrapper,
                        private val uiHandler: Handler,
                        private val fetchHandler: FetchHandler,
                        private val logger: Logger,
                        private val listenerCoordinator: ListenerCoordinator,
-                       private val fetchDatabaseManagerWrapper: FetchDatabaseManagerWrapper) : RxFetch {
+                       private val fetchDatabaseManagerWrapper: FetchDatabaseManagerWrapper,
+                       /** This instance's id in the shared ListenerCoordinator, or null with a custom FetchHandler. */
+                       private val listenerId: Int? = null) : RxFetch {
+
+    // Listener adds that were requested but have not run on the namespace thread yet. Guarded by lock.
+    private val pendingListenerAdds = java.util.IdentityHashMap<FetchListener, Any>()
 
     private val scheduler = AndroidSchedulers.from(handlerWrapper.getLooper())
     private val uiScheduler = AndroidSchedulers.mainThread()
@@ -113,6 +119,33 @@ open class RxFetchImpl(override val namespace: String,
                     }
                 }
                 .toConvertible()
+    }
+
+    override fun enqueueBatch(requests: List<Request>): Convertible<List<Pair<DownloadInfo, Boolean>>> {
+        return executeOnScheduler {
+            val enqueueBatch = fetchHandler.enqueueBatch(requests)
+            enqueueBatch.forEach { notifyEnqueued(it.first) }
+            enqueueBatch
+        }
+    }
+
+    private fun notifyEnqueued(download: Download) {
+        when (download.status) {
+            Status.ADDED -> {
+                listenerCoordinator.mainListener.onAdded(download)
+            }
+            Status.QUEUED -> {
+                val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
+                downloadCopy.status = Status.ADDED
+                listenerCoordinator.mainListener.onAdded(downloadCopy)
+                listenerCoordinator.mainListener.onQueued(download, false)
+            }
+            Status.COMPLETED -> {
+                listenerCoordinator.mainListener.onCompleted(download)
+            }
+            else -> {
+            }
+        }
     }
 
     override fun enqueue(requests: List<Request>): Convertible<List<Pair<Request, Error>>> {
@@ -492,8 +525,20 @@ open class RxFetchImpl(override val namespace: String,
     override fun addListener(listener: FetchListener, notify: Boolean, autoStart: Boolean): RxFetch {
         synchronized(lock) {
             throwExceptionIfClosed()
+            val token = Any()
+            pendingListenerAdds[listener] = token
             handlerWrapper.post {
-                fetchHandler.addListener(listener, notify, autoStart)
+                val stillWanted = synchronized(lock) {
+                    if (pendingListenerAdds[listener] === token) {
+                        pendingListenerAdds.remove(listener)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (stillWanted) {
+                    fetchHandler.addListener(listener, notify, autoStart)
+                }
             }
             return this
         }
@@ -501,7 +546,16 @@ open class RxFetchImpl(override val namespace: String,
 
     override fun removeListener(listener: FetchListener): RxFetch {
         synchronized(lock) {
-            throwExceptionIfClosed()
+            // Same as FetchImpl. close() already released every listener, and throwing here crashed apps
+            // that clean up in onPause/onDestroy after another screen closed the shared instance.
+            if (closed) {
+                return this
+            }
+            // Stop callbacks right away, since callers usually tear down UI next.
+            pendingListenerAdds.remove(listener)
+            if (listenerId != null) {
+                listenerCoordinator.removeListener(listenerId, listener)
+            }
             handlerWrapper.post {
                 fetchHandler.removeListener(listener)
             }
@@ -796,7 +850,9 @@ open class RxFetchImpl(override val namespace: String,
 
     override fun removeFetchObserversForDownload(downloadId: Int, vararg fetchObservers: FetchObserver<Download>): RxFetch {
         synchronized(lock) {
-            throwExceptionIfClosed()
+            if (closed) {
+                return this
+            }
             handlerWrapper.post {
                 fetchHandler.removeFetchObserversForDownload(downloadId, *fetchObservers)
             }
@@ -818,7 +874,9 @@ open class RxFetchImpl(override val namespace: String,
 
     override fun removeActiveDownloadsObserver(fetchObserver: FetchObserver<Boolean>): RxFetch {
         synchronized(lock) {
-            throwExceptionIfClosed()
+            if (closed) {
+                return this
+            }
             handlerWrapper.post {
                 // CopyOnWriteArraySet iterators don't support remove().
                 if (activeDownloadsSet.removeAll { it.fetchObserver == fetchObserver }) {
@@ -841,7 +899,8 @@ open class RxFetchImpl(override val namespace: String,
                     fetchHandler = modules.fetchHandler,
                     logger = modules.fetchConfiguration.logger,
                     listenerCoordinator = modules.listenerCoordinator,
-                    fetchDatabaseManagerWrapper = modules.fetchDatabaseManagerWrapper)
+                    fetchDatabaseManagerWrapper = modules.fetchDatabaseManagerWrapper,
+                    listenerId = modules.listenerId)
         }
 
     }

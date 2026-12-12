@@ -366,12 +366,30 @@ class FetchFileServerImpl(context: Context,
         }
     }
 
+    /**
+     * A resource added without a length was served as a successful 0 byte file, which clients saved as a
+     * completed, empty download. Read the length from the file when it is a plain path.
+     */
+    private fun setLengthIfMissing(fileResource: FileResource) {
+        if (fileResource.length <= 0L) {
+            try {
+                val file = java.io.File(fileResource.file)
+                if (file.isFile) {
+                    fileResource.length = file.length()
+                }
+            } catch (e: Exception) {
+                logger.e("Could not read the length of ${fileResource.file}", e)
+            }
+        }
+    }
+
     override fun addFileResource(fileResource: FileResource) {
         synchronized(lock) {
             throwIfTerminated()
             // Validate on the caller's thread so the documented IllegalArgumentException reaches the caller.
             throwIfAddingReservedCatalogInfo(fileResource)
             postIo {
+                setLengthIfMissing(fileResource)
                 if (fileResource.md5.isEmpty()) {
                     fileResource.md5 = getMd5CheckSumForFileResource(fileResource)
                 }
@@ -386,6 +404,7 @@ class FetchFileServerImpl(context: Context,
             fileResources.forEach { throwIfAddingReservedCatalogInfo(it) }
             postIo {
                 fileResources.forEach {
+                    setLengthIfMissing(it)
                     if (it.md5.isEmpty()) {
                         it.md5 = getMd5CheckSumForFileResource(it)
                     }

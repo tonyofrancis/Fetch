@@ -163,11 +163,17 @@ fun deleteFile(filePath: String, context: Context): Boolean {
                 if (file.canWrite() && file.exists()) deleteFile(file) else false
             }
             "content" -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
-                    && DocumentsContract.isDocumentUri(context, uri)) {
-                    DocumentsContract.deleteDocument(context.contentResolver, uri)
-                } else {
-                    context.contentResolver.delete(uri, null, null) > 0
+                // Providers throw when the document is already gone or the permission grant was revoked.
+                // The result is a Boolean, so report that instead of failing the caller half way through.
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
+                        && DocumentsContract.isDocumentUri(context, uri)) {
+                        DocumentsContract.deleteDocument(context.contentResolver, uri)
+                    } else {
+                        context.contentResolver.delete(uri, null, null) > 0
+                    }
+                } catch (e: Exception) {
+                    false
                 }
             }
             else -> false

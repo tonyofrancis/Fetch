@@ -194,6 +194,10 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     if (!storageResolver.fileExists(openingRequest.file)) {
                         storageResolver.createFile(openingRequest.file, initialDownload.enqueueAction == EnqueueAction.INCREMENT_FILE_NAME)
                     }
+                    // Opened so the completion step below can trim an older, longer file at this path to 0 bytes.
+                    synchronized(lock) {
+                        outputResourceWrapper = storageResolver.getRequestOutputResourceWrapper(openingRequest)
+                    }
                     if (!interrupted && !terminated) {
                         downloadInfo.etaInMilliSeconds = -1
                         downloadInfo.downloadedBytesPerSecond = -1
@@ -415,7 +419,11 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     downloadSpeedStopTime, DEFAULT_DOWNLOAD_SPEED_REPORTING_INTERVAL_IN_MILLISECONDS)
 
             if (downloadSpeedCheckTimeElapsed) {
-                downloadedBytesPerSecond = downloaded - downloadedBytesPerSecond
+                // This loop sleeps for the progress interval (2 seconds by default), so a sample covers more
+                // than one second. Unscaled, the speed read double and the ETA half with the default interval.
+                val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(downloadSpeedStopTime - downloadSpeedStartTime)
+                        .coerceAtLeast(1L)
+                downloadedBytesPerSecond = (downloaded - downloadedBytesPerSecond) * 1000L / elapsedMillis
                 movingAverageCalculator.add(downloadedBytesPerSecond.toDouble())
                 averageDownloadedBytesPerSecond =
                         movingAverageCalculator.getMovingAverageWithWeightOnRecentValues()

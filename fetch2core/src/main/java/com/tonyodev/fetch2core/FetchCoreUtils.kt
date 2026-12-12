@@ -97,15 +97,13 @@ fun getIncrementedFileIfOriginalExists(originalPath: String): File {
 
 fun createFile(file: File) {
     if (!file.exists()) {
-        if (file.parentFile != null && !file.parentFile!!.exists()) {
-            if (file.parentFile!!.mkdirs()) {
-                if (!file.createNewFile()) throw FileNotFoundException("$file $FILE_NOT_FOUND")
-            } else {
-                throw FileNotFoundException("$file $FILE_NOT_FOUND")
-            }
-        } else {
-            if (!file.createNewFile()) throw FileNotFoundException("$file $FILE_NOT_FOUND")
+        val parent = file.parentFile
+        // mkdirs() returns false when another thread created the directory first, which is not a failure.
+        if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+            throw FileNotFoundException("$file $FILE_NOT_FOUND")
         }
+        // createNewFile() returns false when another thread created the file first.
+        if (!file.createNewFile() && !file.exists()) throw FileNotFoundException("$file $FILE_NOT_FOUND")
     }
 }
 
@@ -116,11 +114,8 @@ fun getFileTempDir(context: Context): String {
 fun getFile(filePath: String): File {
     val file = File(filePath)
     if (!file.exists()) {
-        if (file.parentFile != null && !file.parentFile!!.exists()) {
-            if (file.parentFile!!.mkdirs()) {
-                file.createNewFile()
-            }
-        } else {
+        val parent = file.parentFile
+        if (parent == null || parent.exists() || parent.mkdirs() || parent.isDirectory) {
             file.createNewFile()
         }
     }

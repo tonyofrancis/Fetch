@@ -48,6 +48,8 @@ fun Download.toDownloadInfo(downloadInfo: DownloadInfo): DownloadInfo {
     downloadInfo.extras = extras
     downloadInfo.autoRetryMaxAttempts = autoRetryMaxAttempts
     downloadInfo.autoRetryAttempts = autoRetryAttempts
+    downloadInfo.etaInMilliSeconds = etaInMilliSeconds
+    downloadInfo.downloadedBytesPerSecond = downloadedBytesPerSecond
     return downloadInfo
 }
 

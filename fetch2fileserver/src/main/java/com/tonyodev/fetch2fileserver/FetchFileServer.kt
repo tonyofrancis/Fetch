@@ -184,7 +184,7 @@ interface FetchFileServer {
         }
 
         /** Set the client persistent connection timeout in milliseconds. The client connection
-         * will be closed if inactive at the specified timeout. Default is 1 minute.
+         * will be closed if inactive at the specified timeout. Default is 10 minutes.
          * @param persistentConnectionTimeout Persistent Connection Timeout in milliseconds
          * @throws IllegalArgumentException the passed in Persistent Connection Timeout is less than 0.
          * @return Builder

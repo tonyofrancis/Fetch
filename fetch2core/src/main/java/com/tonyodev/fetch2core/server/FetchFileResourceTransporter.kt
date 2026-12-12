@@ -49,7 +49,12 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     override fun connect(socketAddress: SocketAddress) {
         synchronized(closeLock) {
             throwExceptionIfClosed()
-            client.connect(socketAddress)
+            // Without timeouts a peer that left the network without closing the connection blocked the
+            // download thread forever, and pause or cancel could not free it.
+            client.connect(socketAddress, CONNECT_TIMEOUT_IN_MILLISECONDS)
+            if (client.soTimeout == 0) {
+                client.soTimeout = READ_TIMEOUT_IN_MILLISECONDS
+            }
             dataInput = DataInputStream(client.getInputStream())
             dataOutput = DataOutputStream(client.getOutputStream())
         }
@@ -219,3 +224,6 @@ class FetchFileResourceTransporter(private val client: Socket = Socket()) : File
     }
 
 }
+
+private const val CONNECT_TIMEOUT_IN_MILLISECONDS = 15_000
+private const val READ_TIMEOUT_IN_MILLISECONDS = 20_000

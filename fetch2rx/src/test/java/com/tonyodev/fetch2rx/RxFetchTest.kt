@@ -59,6 +59,40 @@ class RxFetchTest {
         return result.get() ?: run { fail("timed out"); throw IllegalStateException() }
     }
 
+    /**
+     * Regression: RxFetch threw from the remove methods on a closed instance, crashing apps that clean up in
+     * onDestroy after another screen closed the shared instance. Fetch already returned quietly.
+     */
+    @Test
+    fun removingListenersAndObserversAfterCloseDoesNotThrow() {
+        val closed = RxFetch.getRxInstance(FetchConfiguration.Builder(context)
+            .setNamespace("rx-closed-${System.nanoTime()}")
+            .enableAutoStart(false)
+            .build())
+        val listener = object : com.tonyodev.fetch2.AbstractFetchListener() {}
+        closed.addListener(listener)
+        closed.close()
+
+        closed.removeListener(listener)
+        closed.removeFetchObserversForDownload(1)
+        closed.removeActiveDownloadsObserver(object : com.tonyodev.fetch2core.FetchObserver<Boolean> {
+            override fun onChanged(data: Boolean, reason: com.tonyodev.fetch2core.Reason) {}
+        })
+    }
+
+    /** enqueueBatch existed on Fetch but was missing from RxFetch. */
+    @Test
+    fun enqueueBatchQueuesEveryRequest() {
+        val dir = File(context.filesDir, "rx-batch").apply { mkdirs() }
+
+        val result = await(rxFetch.enqueueBatch(listOf(
+            Request("https://example.com/c", File(dir, "c").absolutePath),
+            Request("https://example.com/d", File(dir, "d").absolutePath))))
+
+        assertEquals(2, result.size)
+        assertEquals(2, await(rxFetch.getDownloadsWithStatus(Status.QUEUED)).size)
+    }
+
     /** These methods existed on Fetch but were missing from RxFetch. */
     @Test
     fun pauseAllResumeAllAndMultiStatusQueryWork() {

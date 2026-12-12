@@ -137,6 +137,54 @@ Merged from the 3.4.1 review fixes
     clamped, a range ending mid-buffer completes, and a failed cleanup no longer leaks the database or thread.
 87. RxFetch runs its work on the namespace scheduler and iterates observers on a snapshot.
 
+Fixes from a full-library audit
+88. Resuming a sequential download from a FetchFileServer counted the saved offset twice, failed as incomplete
+    and then downloaded the whole file again. The downloader now reports the total in a Content-Range header.
+89. FetchFileServer client sockets have connect (15 s) and read (20 s) timeouts. A peer that left the network
+    without closing the connection blocked a download thread forever.
+90. PrioritySort.DESC: an enqueue that interrupts the running download re-queues it. It stayed DOWNLOADING
+    with no worker.
+91. freeze() now holds until unfreeze(). Enqueue, resume, retry, addListener, setGlobalNetworkType and
+    setDownloadConcurrentLimit used to restart the queue. Behaviour change for apps that relied on that.
+92. enqueueBatch rejects the whole batch (duplicate files, DO_NOT_ENQUEUE_IF_EXISTING on an existing file)
+    before changing anything, and sends onAdded/onQueued/onCompleted like enqueue does.
+93. Pause, cancel and resetAutoRetryAttempts read the row again after stopping the worker, so a download that
+    completed in between is no longer turned back into PAUSED or CANCELLED.
+94. Sequential resume: a 416 because the remote file is now shorter than the saved bytes restarts the download
+    instead of failing on every retry, and a 206 without a total in Content-Range no longer restarts from zero.
+95. Parallel downloads report the right speed and ETA when the progress interval is longer than a second,
+    and a 0-byte parallel download trims an older file at the same path.
+96. Deleting downloads: a content:// file that is already gone or no longer permitted does not abort the
+    delete, which left the other files in the list on disk.
+97. Operations on more than 900 ids no longer fail with "too many SQL variables" on Android 10 and below.
+98. Creating a file no longer fails when another thread created its directory first.
+99. A failed progress save can no longer throw IllegalStateException from endTransaction.
+100. Download.copy() keeps etaInMilliSeconds and downloadedBytesPerSecond.
+101. updateRequest with a new url deletes the old id's parallel temp files and keeps the created time.
+     REPLACE_EXISTING creates the file when createFileOnEnqueue is on.
+102. FetchObservers attached through an instance are released when that instance closes.
+103. RxFetch: enqueueBatch added. removeListener, removeFetchObserversForDownload and
+     removeActiveDownloadsObserver no longer throw on a closed instance, and removeListener takes effect at once.
+     RxFetch is an interface, so custom implementations must add enqueueBatch.
+104. FetchFileServer: removing a file resource stops transfers of it by id, not by full equality.
+105. HttpUrlConnectionDownloader follows every redirect itself (up to 20), so followsRedirect = false is now
+     honoured; redirects used to be followed anyway. The Authorization header is not sent to a different host.
+     OkHttpDownloader no longer follows redirects for a client built with followRedirects(false).
+     Behaviour change for apps that turned redirects off and relied on them being followed.
+106. HttpUrlConnectionDownloader sends "Accept-Encoding: identity" unless the request sets its own. Android's
+     HttpURLConnection asks for gzip by default, which hides the file size and breaks ranges on servers that
+     compress. Not verified on a device.
+107. INCREMENT_FILE_NAME takes the next free name when another download owns the name but its file is not on
+     disk (the enqueue failed), and a failed enqueue no longer leaves the reserved empty file behind.
+108. A download replaced by REPLACE_EXISTING, UPDATE_ACCORDINGLY or addCompletedDownload with a different url
+     is reported with onDeleted. It used to disappear without an event.
+109. A FetchDatabaseManager set with setDatabaseManager is no longer closed when the last instance closes, so
+     the configuration can be used again. Behaviour change: the app closes a manager it supplied.
+110. FetchFileServer reads the length of a file resource added without one. It was served as an empty file.
+111. A download begun by the parallel downloader and continued by the sequential one restarts instead of
+     resuming over a file with gaps, and the parallel temp files are removed.
+112. FetchFileServerDownloader no longer opens an extra whole-file request to the peer before every download.
+
 Androidx version 3.4.1
 1. Fix for slow download start on Android 14+. Removed dependency on broadcast receiver
 

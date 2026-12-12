@@ -17,6 +17,7 @@ import com.tonyodev.fetch2.util.*
 import com.tonyodev.fetch2core.*
 import java.io.File
 import java.io.IOException
+import java.lang.ref.WeakReference
 import java.util.*
 
 /**
@@ -38,9 +39,19 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                        private val prioritySort: PrioritySort,
                        private val createFileOnEnqueue: Boolean,
                        /** Identifies this instance's listeners in the shared ListenerCoordinator. */
-                       private val listenerId: Int = UUID.randomUUID().hashCode()) : FetchHandler {
+                       private val listenerId: Int = UUID.randomUUID().hashCode(),
+                       /** Shared by every instance on the namespace. Holds whether the app froze the queue. */
+                       private val liveSettings: LiveSettings = LiveSettings(namespace)) : FetchHandler {
 
     private val listenerSet = mutableSetOf<FetchListener>()
+    /** Observers attached through this instance, so close() can release them from the shared coordinator. */
+    private val attachedObservers = mutableListOf<Pair<Int, WeakReference<FetchObserver<Download>>>>()
+
+    /**
+     * Files INCREMENT_FILE_NAME reserved on disk for the enqueue in progress. They are deleted again when
+     * that enqueue fails, otherwise each failure left an empty "file (n).ext" behind. Namespace thread only.
+     */
+    private val reservedFiles = mutableListOf<String>()
 
     @Volatile
     private var isTerminating = false
@@ -71,6 +82,32 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
         val downloadInfos = mutableListOf<DownloadInfo>()
         val existingUpdates = mutableListOf<DownloadInfo>()
         val results = mutableListOf<Pair<DownloadInfo, Boolean>>()
+        // The batch succeeds or fails as a whole, so reject it before any request is prepared. Preparing has
+        // side effects (REPLACE_EXISTING deletes the existing download and its file), and they used to be
+        // applied for the requests ahead of the one that failed.
+        val files = mutableSetOf<String>()
+        requests.forEach {
+            val isDuplicate = it.enqueueAction != EnqueueAction.INCREMENT_FILE_NAME && !files.add(it.file)
+            if (isDuplicate || (it.enqueueAction == EnqueueAction.DO_NOT_ENQUEUE_IF_EXISTING
+                            && fetchDatabaseManagerWrapper.getByFile(it.file) != null)) {
+                throw FetchException(REQUEST_WITH_FILE_PATH_ALREADY_EXIST)
+            }
+        }
+        reservedFiles.clear()
+        try {
+            enqueueBatch(requests, downloadInfos, existingUpdates, results)
+        } catch (e: Exception) {
+            deleteReservedFiles()
+            throw e
+        }
+        startPriorityQueueIfNotStarted()
+        return results
+    }
+
+    private fun enqueueBatch(requests: List<Request>,
+                             downloadInfos: MutableList<DownloadInfo>,
+                             existingUpdates: MutableList<DownloadInfo>,
+                             results: MutableList<Pair<DownloadInfo, Boolean>>) {
         requests.forEach {
             val downloadInfo = it.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
 
@@ -93,13 +130,24 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
         }
         if (downloadInfos.isNotEmpty()) {
             results.addAll(fetchDatabaseManagerWrapper.insert(downloadInfos))
+            // The reserved files now belong to inserted downloads.
+            reservedFiles.clear()
         }
         if (existingUpdates.isNotEmpty()) {
             fetchDatabaseManagerWrapper.update(existingUpdates)
             existingUpdates.forEach { results.add(Pair(it, true)) }
         }
-        startPriorityQueueIfNotStarted()
-        return results
+    }
+
+    private fun deleteReservedFiles() {
+        reservedFiles.forEach {
+            try {
+                storageResolver.deleteFile(it)
+            } catch (e: Exception) {
+                logger.e("Failed to delete reserved file $it", e)
+            }
+        }
+        reservedFiles.clear()
     }
 
     private fun enqueueRequests(requests: List<Request>): List<Pair<Download, Error>> {
@@ -107,6 +155,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
         requests.forEach {
             val downloadInfo = it.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
             downloadInfo.namespace = namespace
+            reservedFiles.clear()
             try {
                 val existing = prepareDownloadInfoForEnqueue(downloadInfo)
                 if (downloadInfo.status != Status.COMPLETED) {
@@ -117,6 +166,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                     }
                     if (!existing) {
                         val downloadPair = fetchDatabaseManagerWrapper.insert(downloadInfo)
+                        reservedFiles.clear()
                         logger.d("Enqueued download ${downloadPair.first}")
                         results.add(Pair(downloadPair.first, Error.NONE))
                         startPriorityQueueIfNotStarted()
@@ -128,10 +178,14 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                 } else {
                     results.add(Pair(downloadInfo, Error.NONE))
                 }
-                if (prioritySort == PrioritySort.DESC && !downloadManager.canAccommodateNewDownload()) {
-                    priorityListProcessor.pause()
+                if (prioritySort == PrioritySort.DESC && !downloadManager.canAccommodateNewDownload()
+                        && !liveSettings.isQueueFrozen) {
+                    // Interrupts the running downloads so the newest request goes first. They must go back to
+                    // QUEUED, or they stay DOWNLOADING with no worker and are never picked up again.
+                    requeueActiveDownloadsAfter { priorityListProcessor.pause() }
                 }
             } catch (e: Exception) {
+                deleteReservedFiles()
                 val error = getErrorFromThrowable(e)
                 error.throwable = e
                 results.add(Pair(downloadInfo, error))
@@ -194,6 +248,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                     // match no row. Replace the old entry and start the new url from scratch, keeping the file.
                     fetchDatabaseManagerWrapper.delete(existingDownload)
                     fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(existingDownload)
+                    notifyReplaced(existingDownload)
                     downloadInfo.downloaded = 0L
                     downloadInfo.total = -1L
                     downloadInfo.error = defaultNoError
@@ -235,18 +290,58 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                 val deleteFile = !isUriPath(downloadInfo.file) || Uri.parse(downloadInfo.file).scheme == "file"
                 if (existingDownload != null) {
                     deleteDownloads(listOf(existingDownload), deleteFile)
+                    if (existingDownload.id != downloadInfo.id) {
+                        notifyReplaced(existingDownload)
+                    }
                 }
                 deleteDownloads(listOf(downloadInfo), deleteFile)
+                if (deleteFile && createFileOnEnqueue) {
+                    // The deletes above removed the file, including the one created earlier in this call.
+                    storageResolver.createFile(downloadInfo.file)
+                }
                 return false
             }
             EnqueueAction.INCREMENT_FILE_NAME -> {
                 // The resolver reserves a free name (e.g. "file (1).ext") on disk. It must run even when
                 // createFileOnEnqueue is off, otherwise the existing file is overwritten.
-                downloadInfo.file = storageResolver.createFile(downloadInfo.file, true)
+                downloadInfo.file = reserveIncrementedFile(downloadInfo.file)
                 downloadInfo.id = getUniqueId(downloadInfo.url, downloadInfo.file)
                 false
             }
         }
+    }
+
+    /**
+     * Reserves a free name for [file] on disk and returns it. The resolver only looks at the disk, so it
+     * handed back a name that another download owns when that download's file was not there (not created
+     * on enqueue, or deleted by the user), and the insert then failed on the unique file column. Names
+     * owned by a download are held as placeholders until a free one is found.
+     */
+    private fun reserveIncrementedFile(file: String): String {
+        val placeholders = mutableListOf<String>()
+        var candidate = storageResolver.createFile(file, true)
+        while (fetchDatabaseManagerWrapper.getByFile(candidate) != null && !placeholders.contains(candidate)
+                && placeholders.size < MAX_INCREMENT_ATTEMPTS) {
+            placeholders.add(candidate)
+            candidate = storageResolver.createFile(file, true)
+        }
+        placeholders.filter { it != candidate }.forEach {
+            try {
+                storageResolver.deleteFile(it)
+            } catch (e: Exception) {
+                logger.e("Failed to delete placeholder file $it", e)
+            }
+        }
+        if (fetchDatabaseManagerWrapper.getByFile(candidate) == null) {
+            reservedFiles.add(candidate)
+        }
+        return candidate
+    }
+
+    /** Tells listeners that [download] is gone because an enqueue replaced it with a download of another id. */
+    private fun notifyReplaced(download: DownloadInfo) {
+        download.status = Status.DELETED
+        listenerCoordinator.mainListener.onDeleted(download)
     }
 
     override fun enqueueCompletedDownload(completedDownload: CompletedDownload): Download {
@@ -272,6 +367,9 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             cancelDownloadsIfDownloading(listOf(existingDownload))
             fetchDatabaseManagerWrapper.delete(existingDownload)
             fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(existingDownload)
+            if (existingDownload.id != downloadInfo.id) {
+                notifyReplaced(existingDownload)
+            }
         }
     }
 
@@ -283,8 +381,8 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
         return pauseDownloads(fetchDatabaseManagerWrapper.getByGroup(id))
     }
 
-    private fun pauseDownloads(downloads: List<DownloadInfo>): List<Download> {
-        cancelDownloadsIfDownloading(downloads)
+    private fun pauseDownloads(downloadInfoList: List<DownloadInfo>): List<Download> {
+        val downloads = cancelDownloadsAndRefresh(downloadInfoList)
         val pausedDownloads = mutableListOf<DownloadInfo>()
         downloads.forEach {
             if (canPauseDownload(it)) {
@@ -301,6 +399,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
     }
 
     override fun freeze() {
+        liveSettings.isQueueFrozen = true
         requeueActiveDownloadsAfter {
             priorityListProcessor.pause()
             downloadManager.cancelAll()
@@ -329,6 +428,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
     }
 
     override fun unfreeze() {
+        liveSettings.isQueueFrozen = false
         priorityListProcessor.resume()
     }
 
@@ -413,8 +513,14 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
         fetchDatabaseManagerWrapper.delete(downloads)
         downloads.forEach {
             it.status = Status.DELETED
-            if (deleteFiles) {
-                storageResolver.deleteFile(it.file)
+            // The rows are already gone. A resolver that throws for one file must not leave the rest of the
+            // list with their files and temp files on disk.
+            try {
+                if (deleteFiles) {
+                    storageResolver.deleteFile(it.file)
+                }
+            } catch (e: Exception) {
+                logger.e("Failed to delete file for $it", e)
             }
             fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(it)
         }
@@ -433,8 +539,8 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
         return cancelDownloads(fetchDatabaseManagerWrapper.get())
     }
 
-    private fun cancelDownloads(downloads: List<DownloadInfo>): List<Download> {
-        cancelDownloadsIfDownloading(downloads)
+    private fun cancelDownloads(downloadInfoList: List<DownloadInfo>): List<Download> {
+        val downloads = cancelDownloadsAndRefresh(downloadInfoList)
         val cancelledDownloads = mutableListOf<DownloadInfo>()
         downloads.forEach {
             if (canCancelDownload(it)) {
@@ -463,9 +569,8 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
     }
 
     override fun resetAutoRetryAttempts(downloadId: Int, retryDownload: Boolean): Download? {
-        val download = fetchDatabaseManagerWrapper.get(downloadId)
+        val download = fetchDatabaseManagerWrapper.get(downloadId)?.let { cancelDownloadsAndRefresh(listOf(it)).firstOrNull() }
         if (download != null) {
-            cancelDownloadsIfDownloading(listOf(download))
             if ((retryDownload && canRetryDownload(download)) || download.status == Status.DOWNLOADING) {
                 // A running download was just interrupted and its worker won't write again; writing back
                 // DOWNLOADING left it stuck with no worker.
@@ -498,7 +603,14 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                     newDownloadInfo.status = oldDownloadInfo.status
                     newDownloadInfo.error = oldDownloadInfo.error
                 }
+                // Keep the download's place in the queue.
+                newDownloadInfo.created = oldDownloadInfo.created
                 fetchDatabaseManagerWrapper.delete(oldDownloadInfo)
+                if (newDownloadInfo.id != oldDownloadInfo.id) {
+                    // A new url gives a new id, and parallel slice files are named after the id. Nothing would
+                    // ever read or delete the old ones.
+                    fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(oldDownloadInfo)
+                }
                 listenerCoordinator.mainListener.onDeleted(oldDownloadInfo)
                 fetchDatabaseManagerWrapper.insert(newDownloadInfo)
                 startPriorityQueueIfNotStarted()
@@ -720,6 +832,14 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             }
             listenerSet.clear()
         }
+        // Observers live in the coordinator shared by the namespace. Without this they kept receiving
+        // updates through other instances, and could not be removed once this instance was closed.
+        synchronized(attachedObservers) {
+            attachedObservers.forEach { (downloadId, reference) ->
+                reference.get()?.let { listenerCoordinator.removeFetchObserversForDownload(downloadId, it) }
+            }
+            attachedObservers.clear()
+        }
         if (fetchNotificationManager != null && listenerCoordinator.removeNotificationManager(fetchNotificationManager)) {
             listenerCoordinator.cancelOnGoingNotifications(fetchNotificationManager)
             // It was registered when the manager was created and nothing ever unregistered it.
@@ -733,14 +853,14 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
     override fun setGlobalNetworkType(networkType: NetworkType) {
         requeueActiveDownloadsAfter { priorityListProcessor.stop() }
         priorityListProcessor.globalNetworkType = networkType
-        priorityListProcessor.start()
+        restartPriorityQueue()
     }
 
     override fun setDownloadConcurrentLimit(downloadConcurrentLimit: Int) {
         requeueActiveDownloadsAfter { priorityListProcessor.stop() }
         downloadManager.concurrentLimit = downloadConcurrentLimit
         priorityListProcessor.downloadConcurrentLimit = downloadConcurrentLimit
-        priorityListProcessor.start()
+        restartPriorityQueue()
     }
 
     override fun enableLogging(enabled: Boolean) {
@@ -838,7 +958,35 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
         }
     }
 
+    /**
+     * Interrupts the workers of [downloads] and returns rows that are safe to change and write back.
+     * A worker can finish between the moment a row was read and the moment it is interrupted. Writing the
+     * older row back then turned a COMPLETED download into PAUSED or CANCELLED, so rows that had a worker
+     * are read again once it can no longer write.
+     */
+    private fun cancelDownloadsAndRefresh(downloads: List<DownloadInfo>): List<DownloadInfo> {
+        cancelDownloadsIfDownloading(downloads)
+        if (downloads.none { it.status == Status.DOWNLOADING }) {
+            return downloads
+        }
+        val refreshed = fetchDatabaseManagerWrapper.get(downloads.map { it.id }).filterNotNull().associateBy { it.id }
+        return downloads.mapNotNull { if (it.status == Status.DOWNLOADING) refreshed[it.id] else it }
+    }
+
+    /** Starts the queue again after a settings change stopped it, unless the app froze it. */
+    private fun restartPriorityQueue() {
+        if (liveSettings.isQueueFrozen) {
+            priorityListProcessor.pause()
+        } else {
+            priorityListProcessor.start()
+        }
+    }
+
     private fun startPriorityQueueIfNotStarted() {
+        // freeze() holds the queue until unfreeze(). Enqueue, resume, retry and the like used to restart it.
+        if (liveSettings.isQueueFrozen) {
+            return
+        }
         priorityListProcessor.sendBackOffResetSignal()
         if (priorityListProcessor.isStopped && !isTerminating) {
             priorityListProcessor.start()
@@ -853,11 +1001,23 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
     }
 
     override fun addFetchObserversForDownload(downloadId: Int, vararg fetchObservers: FetchObserver<Download>) {
+        synchronized(attachedObservers) {
+            attachedObservers.removeAll { it.second.get() == null }
+            fetchObservers.forEach { attachedObservers.add(Pair(downloadId, WeakReference(it))) }
+        }
         listenerCoordinator.addFetchObserversForDownload(downloadId, *fetchObservers)
     }
 
     override fun removeFetchObserversForDownload(downloadId: Int, vararg fetchObservers: FetchObserver<Download>) {
+        synchronized(attachedObservers) {
+            attachedObservers.removeAll { entry ->
+                val observer = entry.second.get()
+                observer == null || (entry.first == downloadId && fetchObservers.any { it === observer })
+            }
+        }
         listenerCoordinator.removeFetchObserversForDownload(downloadId, *fetchObservers)
     }
 
 }
+
+private const val MAX_INCREMENT_ATTEMPTS = 1000

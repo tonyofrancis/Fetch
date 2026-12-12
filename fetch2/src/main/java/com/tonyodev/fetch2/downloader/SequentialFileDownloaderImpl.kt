@@ -66,6 +66,27 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
             return downloadInfo
         }
 
+    /**
+     * The app switched this download from the parallel downloader to this one. A parallel download writes
+     * its slices at their own offsets, so the bytes on disk are not one run from the start of the file, and
+     * resuming at their sum produced a corrupt file. Start again, and remove the slice bookkeeping.
+     */
+    private fun dropParallelDownloadProgress() {
+        try {
+            val tempDir = storageResolver.getDirectoryForFileDownloaderTypeParallel(getRequestForDownload(initialDownload))
+            val sliceCount = getPreviousSliceCount(initialDownload.id, tempDir)
+            if (sliceCount > 0) {
+                if (sliceCount > 1 && downloaded > 0) {
+                    logger.d("FileDownloader restarting $initialDownload, it was started by the parallel downloader")
+                    downloaded = 0
+                }
+                deleteAllInFolderForId(initialDownload.id, tempDir)
+            }
+        } catch (e: Exception) {
+            logger.e("FileDownloader", e)
+        }
+    }
+
     override fun run() {
         var outputResourceWrapper: OutputResourceWrapper? = null
         var input: BufferedInputStream? = null
@@ -73,17 +94,25 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
         try {
             downloaded = initialDownload.downloaded
             total = initialDownload.total
+            dropParallelDownloadProgress()
             downloadInfo.downloaded = downloaded
             downloadInfo.total = total
             if (!interrupted && !terminated) {
                 var request = getRequest()
                 response = downloader.execute(request, interruptMonitor)
+                // contentLength is the file's size when Content-Range states it. Otherwise it is the number of
+                // bytes still to come, and comparing that to the saved total restarted every resume from zero.
+                val remoteTotal = if (response == null || getContentRangeTotal(response.responseHeaders) != -1L) {
+                    response?.contentLength ?: -1L
+                } else {
+                    downloaded + response.contentLength
+                }
                 if (response != null && response.code == HttpURLConnection.HTTP_PARTIAL && downloaded > 0
                         && initialDownload.total > 0 && response.contentLength > 0
-                        && response.contentLength != initialDownload.total && !interrupted && !terminated) {
+                        && remoteTotal != initialDownload.total && !interrupted && !terminated) {
                     // The remote file changed size since the saved progress was made. Appending the rest of the
                     // new file to the start of the old one produced a corrupt file, so download it again.
-                    logger.d("FileDownloader remote size changed from ${initialDownload.total} to ${response.contentLength}, restarting $download")
+                    logger.d("FileDownloader remote size changed from ${initialDownload.total} to $remoteTotal, restarting $download")
                     downloader.disconnect(response)
                     downloaded = 0
                     request = getRequest()
@@ -95,6 +124,17 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                     // but a 416 carries no hash to check them against. Download the file again so it can be
                     // verified, instead of failing a download that is probably fine.
                     logger.d("FileDownloader re-downloading $download to verify its hash")
+                    downloader.disconnect(response)
+                    downloaded = 0
+                    request = getRequest()
+                    response = downloader.execute(request, interruptMonitor)
+                }
+                if (response != null && response.code == HTTP_RANGE_NOT_SATISFIABLE && downloaded > 0
+                        && (initialDownload.total <= 0 || downloaded < initialDownload.total)
+                        && !interrupted && !terminated) {
+                    // The saved offset is past the end of the remote file, which was replaced by a shorter one.
+                    // Every retry got the same 416, so the download failed until it was deleted. Start again.
+                    logger.d("FileDownloader saved offset is beyond the remote file, restarting $download")
                     downloader.disconnect(response)
                     downloaded = 0
                     request = getRequest()

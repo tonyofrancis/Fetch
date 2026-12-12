@@ -256,6 +256,8 @@ class FetchConfiguration private constructor(val appContext: Context,
          * Set the database manager used by instances of Fetch created by this configuration.
          * See Java docs for FetchDatabaseManager interface or FetchDatabaseManagerImpl class on
          * default use.
+         * Fetch does not close a database manager set here. It stays open so the configuration can be
+         * used again after every Fetch instance on the namespace was closed; close it yourself when done.
          * @param fetchDatabaseManager the Fetch database managers.
          * @return Builder
          * */

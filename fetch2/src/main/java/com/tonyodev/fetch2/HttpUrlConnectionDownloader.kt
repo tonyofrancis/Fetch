@@ -13,7 +13,7 @@ import kotlin.collections.HashMap
  * This downloader uses a HttpUrlConnection to perform http requests
  * @see {@link com.tonyodev.fetch2core.Downloader}
  * */
-private const val MAX_REDIRECTS = 10
+private const val MAX_REDIRECTS = 20
 
 open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         /**
@@ -68,29 +68,32 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
         var httpUrl = URL(request.url)
         var client = httpUrl.openConnection() as HttpURLConnection
         try {
+            val originalHost = httpUrl.host
             onPreClientExecute(client, request)
-            if (client.getRequestProperty("Referer") == null) {
-                val referer = getRefererFromUrl(request.url)
-                client.addRequestProperty("Referer", referer)
-            }
+            prepareClient(client, request)
             client.connect()
             var responseHeaders = getCleanedHeaders(client.headerFields)
             var code = client.responseCode
             var redirectCount = 0
-            // HttpURLConnection doesn't follow redirects that change protocol (http <-> https), so follow them here.
-            // A loop, not a single step: chains with more than one hop used to fail with REQUEST_NOT_SUCCESSFUL.
-            while (redirectCount < MAX_REDIRECTS && isRedirect(code)) {
+            // Every redirect is followed here, not by HttpURLConnection, which doesn't follow redirects that
+            // change protocol (http <-> https). Doing them all in one place also means followsRedirect = false
+            // is honoured (this loop used to follow redirects anyway) and credentials stay with their host.
+            while (connectionPrefs.followsRedirect && redirectCount < MAX_REDIRECTS && isRedirect(code)) {
                 val location = getHeaderValue(responseHeaders, "Location") ?: break
                 redirectCount += 1
                 disconnectClient(client)
                 // Resolve against the current url: a relative Location made URL(...) throw.
                 httpUrl = URL(httpUrl, location)
                 client = httpUrl.openConnection() as HttpURLConnection
-                onPreClientExecute(client, request)
-                if (client.getRequestProperty("Referer") == null) {
-                    val referer = getRefererFromUrl(request.url)
-                    client.addRequestProperty("Referer", referer)
+                // The Authorization header belongs to the host the app addressed. Sending it to another host
+                // leaks it, and signed storage urls reject a request that carries two kinds of credentials.
+                val redirectRequest = if (httpUrl.host.equals(originalHost, ignoreCase = true)) {
+                    request
+                } else {
+                    getRequestWithoutAuthorization(request)
                 }
+                onPreClientExecute(client, redirectRequest)
+                prepareClient(client, request)
                 client.connect()
                 responseHeaders = getCleanedHeaders(client.headerFields)
                 code = client.responseCode
@@ -139,6 +142,36 @@ open class HttpUrlConnectionDownloader @JvmOverloads constructor(
             disconnectClient(client)
             throw e
         }
+    }
+
+    private fun prepareClient(client: HttpURLConnection, request: Downloader.ServerRequest) {
+        client.instanceFollowRedirects = false
+        if (client.getRequestProperty("Referer") == null) {
+            val referer = getRefererFromUrl(request.url)
+            client.addRequestProperty("Referer", referer)
+        }
+        if (client.getRequestProperty("Accept-Encoding") == null) {
+            // Android's HttpURLConnection asks for gzip by default and then hides Content-Length. A compressed
+            // response has no usable size, and byte ranges would count compressed bytes, which breaks resume
+            // and parallel slices. Downloads need the bytes as stored.
+            client.setRequestProperty("Accept-Encoding", "identity")
+        }
+    }
+
+    private fun getRequestWithoutAuthorization(request: Downloader.ServerRequest): Downloader.ServerRequest {
+        return Downloader.ServerRequest(
+                id = request.id,
+                url = request.url,
+                headers = request.headers.filterKeys { !it.equals("Authorization", ignoreCase = true) },
+                file = request.file,
+                fileUri = request.fileUri,
+                tag = request.tag,
+                identifier = request.identifier,
+                requestMethod = request.requestMethod,
+                extras = request.extras,
+                redirected = request.redirected,
+                redirectUrl = request.redirectUrl,
+                segment = request.segment)
     }
 
     private fun isRedirect(code: Int): Boolean {

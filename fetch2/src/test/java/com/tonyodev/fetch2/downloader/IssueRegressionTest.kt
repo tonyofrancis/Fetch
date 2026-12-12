@@ -163,7 +163,7 @@ class IssueRegressionTest {
                 else -> files.dispatch(request)
             }
         }
-        val prefs = HttpUrlConnectionDownloader.HttpUrlConnectionPreferences().apply { followsRedirect = false }
+        val prefs = HttpUrlConnectionDownloader.HttpUrlConnectionPreferences()
         server.dispatcher = dispatcher
         server.start()
         val h = FetchTestHarness(configure = { setHttpDownloader(HttpUrlConnectionDownloader(prefs, Downloader.FileDownloaderType.SEQUENTIAL)) })

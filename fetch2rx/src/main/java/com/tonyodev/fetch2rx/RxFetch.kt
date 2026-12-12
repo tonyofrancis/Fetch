@@ -2,6 +2,7 @@ package com.tonyodev.fetch2rx
 
 import android.annotation.SuppressLint
 import com.tonyodev.fetch2.*
+import com.tonyodev.fetch2.database.DownloadInfo
 import com.tonyodev.fetch2.exception.FetchException
 import com.tonyodev.fetch2.fetch.FetchModulesBuilder
 import com.tonyodev.fetch2.Status
@@ -67,6 +68,15 @@ interface RxFetch {
      * Update old request references with this request.
      * */
     fun enqueue(requests: List<Request>): Convertible<List<Pair<Request, Error>>>
+
+    /**
+     * Queues a list of requests in one database transaction. Unlike [enqueue], the batch succeeds or fails
+     * as a whole: if any request cannot be enqueued, the Convertible ends with an error and nothing is queued.
+     * @param requests Request List
+     * @throws FetchException if this instance of Fetch has been closed.
+     * @return Convertible with a pair<DownloadInfo,Boolean> for each enqueued request.
+     * */
+    fun enqueueBatch(requests: List<Request>): Convertible<List<Pair<DownloadInfo, Boolean>>>
 
     /** Pause a queued or downloading download.
      * @param ids ids of downloads to be paused.

@@ -110,6 +110,9 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
             handlerWrapper.post {
                 try {
                     val enqueueBatch = fetchHandler.enqueueBatch(requests)
+                    // Listeners, observers and group info get the same events as a single enqueue. Without
+                    // them a batch showed up in the UI only when its downloads later changed state.
+                    enqueueBatch.forEach { notifyEnqueued(it.first) }
                     uiHandler.post {
                         func?.call(enqueueBatch)
                     }
@@ -127,6 +130,30 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
         }
     }
 
+    private fun notifyEnqueued(download: Download) {
+        when (download.status) {
+            Status.ADDED -> {
+                listenerCoordinator.mainListener.onAdded(download)
+                logger.d("Added $download")
+            }
+            Status.QUEUED -> {
+                val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
+                downloadCopy.status = Status.ADDED
+                listenerCoordinator.mainListener.onAdded(downloadCopy)
+                logger.d("Added $download")
+                listenerCoordinator.mainListener.onQueued(download, false)
+                logger.d("Queued $download for download")
+            }
+            Status.COMPLETED -> {
+                listenerCoordinator.mainListener.onCompleted(download)
+                logger.d("Completed download $download")
+            }
+            else -> {
+
+            }
+        }
+    }
+
     private fun enqueueRequest(requests: List<Request>, func: Func<List<Pair<Request, Error>>>?, func2: Func<Error>?) {
         synchronized(lock) {
             throwExceptionIfClosed()
@@ -139,28 +166,7 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
                     val downloadPairs = fetchHandler.enqueue(requests)
                     downloadPairs.forEach { downloadPair ->
                         if (downloadPair.second == Error.NONE) {
-                            val download = downloadPair.first
-                            when (download.status) {
-                                Status.ADDED -> {
-                                    listenerCoordinator.mainListener.onAdded(download)
-                                    logger.d("Added $download")
-                                }
-                                Status.QUEUED -> {
-                                    val downloadCopy = download.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
-                                    downloadCopy.status = Status.ADDED
-                                    listenerCoordinator.mainListener.onAdded(downloadCopy)
-                                    logger.d("Added $download")
-                                    listenerCoordinator.mainListener.onQueued(download, false)
-                                    logger.d("Queued $download for download")
-                                }
-                                Status.COMPLETED -> {
-                                    listenerCoordinator.mainListener.onCompleted(download)
-                                    logger.d("Completed download $download")
-                                }
-                                else -> {
-
-                                }
-                            }
+                            notifyEnqueued(downloadPair.first)
                         }
                     }
                     uiHandler.post {
