@@ -19,7 +19,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 
-class NetworkInfoProvider @JvmOverloads constructor(private val context: Context,
+class NetworkInfoProvider @JvmOverloads constructor(internal val context: Context,
                           private val internetCheckUrl: String?,
                           private val logger: Logger = FetchLogger()) {
 

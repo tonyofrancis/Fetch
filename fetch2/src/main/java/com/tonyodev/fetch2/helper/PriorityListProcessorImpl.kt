@@ -57,44 +57,23 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
         if (canContinueToProcess()) {
             if (downloadManager.canAccommodateNewDownload() && canContinueToProcess()) {
                 val priorityList = getPriorityList()
-                // Check once per tick: with an internetCheckUrl this is a blocking HTTP request.
-                val networkAvailable = priorityList.isNotEmpty() && networkInfoProvider.isNetworkAvailable
-                var shouldBackOff = false
-                // FetchFileServer (fetchlocal://) downloads only need the local network, so an offline
-                // internet check must not hold them back.
-                if (priorityList.isEmpty() || (!networkAvailable && priorityList.none { isFetchFileServerUrl(it.url) })) {
-                    shouldBackOff = true
-                }
-                if (!shouldBackOff) {
-                    shouldBackOff = true
-                    for (index in 0..priorityList.lastIndex) {
-                        if (!downloadManager.canAccommodateNewDownload() || !canContinueToProcess()) {
-                            break
-                        }
-                        val download = priorityList[index]
-                        val isFetchServerRequest = isFetchFileServerUrl(download.url)
-                        if (isFetchServerRequest) {
-                            shouldBackOff = false
-                            if (!downloadManager.contains(download.id) && canContinueToProcess()) {
-                                downloadManager.start(download)
-                            }
-                        } else if (networkAvailable && canContinueToProcess()) {
-                            val networkType = when {
-                                globalNetworkType != NetworkType.GLOBAL_OFF -> globalNetworkType
-                                download.networkType == NetworkType.GLOBAL_OFF -> NetworkType.ALL
-                                else -> download.networkType
-                            }
-                            val properNetworkConditions = networkInfoProvider.isOnAllowedNetwork(networkType)
-                            if (!properNetworkConditions) {
-                                listenerCoordinator.mainListener.onWaitingNetwork(download)
-                            } else {
-                                shouldBackOff = false
-                                if (!downloadManager.contains(download.id) && canContinueToProcess()) {
-                                    downloadManager.start(download)
-                                }
-                            }
-                        }
+                var shouldBackOff = true
+                val internetAvailable by lazy { networkInfoProvider.isNetworkAvailable }
+                for (download in priorityList) {
+                    if (!downloadManager.canAccommodateNewDownload() || !canContinueToProcess()) break
+                    val local = isFetchFileServerUrl(download.url)
+                    if (!local && !internetAvailable) continue
+                    val networkType = when {
+                        globalNetworkType != NetworkType.GLOBAL_OFF -> globalNetworkType
+                        download.networkType == NetworkType.GLOBAL_OFF -> NetworkType.ALL
+                        else -> download.networkType
                     }
+                    if (!allowsDownloadTransport(local, networkType, networkInfoProvider::isOnAllowedNetwork)) {
+                        listenerCoordinator.mainListener.onWaitingNetwork(download)
+                        continue
+                    }
+                    shouldBackOff = false
+                    if (!downloadManager.contains(download.id)) downloadManager.start(download)
                 }
                 if (shouldBackOff) {
                     increaseBackOffTime()
@@ -218,4 +197,9 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
         private const val MAX_BACKOFF_TIME_IN_MILLISECONDS = 5 * ONE_MINUTE_IN_MILLISECONDS
     }
 
+}
+
+/** Local servers can work without internet access, including over loopback. */
+internal fun allowsDownloadTransport(local: Boolean, networkType: NetworkType, allowed: (NetworkType) -> Boolean): Boolean {
+    return (local && networkType == NetworkType.ALL) || allowed(networkType)
 }

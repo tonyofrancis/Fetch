@@ -84,9 +84,9 @@ interface Fetch {
 
 
     /**
-     * Queues a list of requests for downloading. If Fetch fails to enqueue a
+     * Queues a list of requests for downloading as a batch. If Fetch fails to enqueue a
      * download request because an error occurred, all other request in the list will
-     * fail. Func2 will be called with the error message.
+     * fail.
      * Errors that may cause Fetch to fail the enqueue are :
      * 1. No storage space on the device.
      * 2. Fetch is already managing the same request. This means that a request with the same url
@@ -94,8 +94,10 @@ interface Fetch {
      * 3. Fetch is already managing a request that is downloading to the request file.
      * @param requests Request List
      * @param func Callback that the enqueued or failed requests will be returned on.
-     *             This callback returns a list with a pair<DownloadInfo,Boolean> for each enqueued request.
-     * @param func2 Callback that is called if the batch could not be enqueued. Can be null.
+     *             This callback returns a list with a pair<DownloadInfo,Boolean> for each request, in input
+     *             order. If the batch fails and func2 is null, every result is false and its DownloadInfo
+     *             contains the error.
+     * @param func2 Callback that is called with the error if the batch could not be enqueued. Can be null.
      *
      * @throws FetchException if this instance of Fetch has been closed.
      * */

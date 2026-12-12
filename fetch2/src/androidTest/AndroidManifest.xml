@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider
+            android:name="com.tonyodev.fetch2.WriteModeProvider"
+            android:authorities="com.tonyodev.fetch2.test.write-mode"
+            android:exported="false" />
+    </application>
+</manifest>

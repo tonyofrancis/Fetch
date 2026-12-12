@@ -38,13 +38,13 @@ abstract class DownloadDatabase : RoomDatabase() {
         const val COLUMN_EXTRAS = "_extras"
         const val COLUMN_AUTO_RETRY_MAX_ATTEMPTS = "_auto_retry_max_attempts"
         const val COLUMN_AUTO_RETRY_ATTEMPTS = "_auto_retry_attempts"
-        const val OLD_DATABASE_VERSION = 6
-        const val DATABASE_VERSION = 7
+        const val OLD_DATABASE_VERSION = 7
+        const val DATABASE_VERSION = 8
 
         @JvmStatic
         fun getMigrations(): Array<Migration> {
             return arrayOf(MigrationOneToTwo(), MigrationTwoToThree(), MigrationThreeToFour(),
-                    MigrationFourToFive(), MigrationFiveToSix(), MigrationSixToSeven())
+                    MigrationFourToFive(), MigrationFiveToSix(), MigrationSixToSeven(), MigrationSevenToEight())
         }
 
     }

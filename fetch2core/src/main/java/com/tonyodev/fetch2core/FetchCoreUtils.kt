@@ -285,6 +285,50 @@ fun contentHashMatchesFile(file: String, hash: String): Boolean {
         return true
     }
     val fileHex = getFileMd5String(file) ?: return true
+    return md5HexMatches(fileHex, expected)
+}
+
+/**
+ * Like [contentHashMatchesFile], but reads the downloaded bytes the way Fetch stored them: through
+ * [Downloader.ServerRequest.verificationInput] when Fetch supplied one (staged or resolver-owned storage), or
+ * through the content resolver for a `content://` document. A document that cannot be read fails the check,
+ * because the app asked for the hash to be verified and nothing could be compared.
+ */
+fun contentHashMatches(request: Downloader.ServerRequest, hash: String): Boolean {
+    val expected = hash.trim()
+    if (expected.isEmpty()) {
+        return true
+    }
+    val reader = request.verificationInput
+    val context = request.verificationContext
+    val open: (() -> InputStream?)? = when {
+        reader != null -> reader
+        context != null && request.file.startsWith("content://") ->
+            ({ context.contentResolver.openInputStream(Uri.parse(request.file)) })
+        else -> null
+    }
+    if (open == null) {
+        return contentHashMatchesFile(request.file, expected)
+    }
+    val fileHex = try {
+        val md = MessageDigest.getInstance("MD5")
+        val stream = open() ?: return false
+        stream.use {
+            val buffer = ByteArray(kotlin.io.DEFAULT_BUFFER_SIZE)
+            var size = it.read(buffer)
+            while (size >= 0) {
+                md.update(buffer, 0, size)
+                size = it.read(buffer)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
+    } catch (e: Exception) {
+        return false
+    }
+    return md5HexMatches(fileHex, expected)
+}
+
+private fun md5HexMatches(fileHex: String, expected: String): Boolean {
     if (fileHex.equals(expected, ignoreCase = true)) {
         return true
     }

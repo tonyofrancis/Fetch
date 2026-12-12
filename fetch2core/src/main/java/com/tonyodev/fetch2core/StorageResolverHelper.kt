@@ -34,6 +34,7 @@ private fun getOutputResourceWrapper(fileOutputStream: FileOutputStream, owner: 
 
         private val fileOutputStream = fileOutputStream
         private val owner = owner
+        override val length get() = fileOutputStream.channel.size()
 
         init {
             this.fileOutputStream.channel.position(0)
@@ -46,6 +47,8 @@ private fun getOutputResourceWrapper(fileOutputStream: FileOutputStream, owner: 
         override fun setWriteOffset(offset: Long) {
             this.fileOutputStream.channel.position(offset)
         }
+
+        override val supportsTruncation = true
 
         override fun flush() {
             this.fileOutputStream.flush()
@@ -76,12 +79,36 @@ fun getOutputResourceWrapper(filePath: String, contentResolver: ContentResolver)
     }
 }
 
-// content:// files are opened with "rw", never "w": before Android 10 "w" also truncates, which zeroed
-// the already-downloaded part of a resumed download.
+// Some providers grant only "w", which may truncate on open. Delay that open until
+// Fetch can publish the entire completed document in one pass.
+private class WriteOnlyDocument(val uri: Uri, val resolver: ContentResolver) : OutputResourceWrapper() {
+    private var output: OutputResourceWrapper? = null
+    private fun writer(): OutputResourceWrapper = output ?: run {
+        val descriptor = resolver.openFileDescriptor(uri, "w") ?: throw FileNotFoundException(uri.toString())
+        getOutputResourceWrapper(descriptor).also { output = it }
+    }
+
+    override val preservesExistingBytes = false
+    override val supportsTruncation = true
+    override fun setWriteOffset(offset: Long) = writer().setWriteOffset(offset)
+    override fun write(byteArray: ByteArray, offSet: Int, length: Int) = writer().write(byteArray, offSet, length)
+    override fun truncate(length: Long) = writer().truncate(length)
+    override fun flush() = writer().flush()
+    override fun close() { output?.close() }
+}
+
 fun getOutputResourceWrapper(fileUri: Uri, contentResolver: ContentResolver): OutputResourceWrapper {
     return when (fileUri.scheme) {
         "content" -> {
-            val parcelFileDescriptor = contentResolver.openFileDescriptor(fileUri, "rw")
+            val parcelFileDescriptor = try {
+                contentResolver.openFileDescriptor(fileUri, "rw")
+            } catch (_: FileNotFoundException) {
+                return WriteOnlyDocument(fileUri, contentResolver)
+            } catch (_: SecurityException) {
+                return WriteOnlyDocument(fileUri, contentResolver)
+            } catch (_: IllegalArgumentException) {
+                return WriteOnlyDocument(fileUri, contentResolver)
+            }
             if (parcelFileDescriptor == null) {
                 throw FileNotFoundException("$fileUri $FILE_NOT_FOUND")
             } else {
@@ -124,6 +151,7 @@ fun getOutputResourceWrapper(randomAccessFile: RandomAccessFile): OutputResource
     return object : OutputResourceWrapper() {
 
         private val randomAccessFile = randomAccessFile
+        override val length get() = randomAccessFile.length()
 
         init {
             this.randomAccessFile.seek(0)
@@ -136,6 +164,8 @@ fun getOutputResourceWrapper(randomAccessFile: RandomAccessFile): OutputResource
         override fun setWriteOffset(offset: Long) {
             this.randomAccessFile.seek(offset)
         }
+
+        override val supportsTruncation = true
 
         override fun flush() {
 
@@ -239,16 +269,12 @@ fun createFileAtPath(filePath: String, increment: Boolean, context: Context): St
         val uri = Uri.parse(filePath)
         when (uri.scheme) {
             "file" -> {
-                createLocalFile(uri.path ?: filePath, increment)
+                val path = createLocalFile(uri.path ?: filePath, increment)
+                if (path == uri.path) filePath else Uri.fromFile(File(path)).toString()
             }
             "content" -> {
-                val parcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "rw")
-                if (parcelFileDescriptor == null) {
-                    throw IOException(FNC)
-                } else {
-                    parcelFileDescriptor.close()
-                    filePath
-                }
+                // The URI already identifies a provider-owned document.
+                filePath
             }
             else -> throw IOException(FNC)
         }

@@ -52,6 +52,8 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
      * that enqueue fails, otherwise each failure left an empty "file (n).ext" behind. Namespace thread only.
      */
     private val reservedFiles = mutableListOf<String>()
+    /** Slice and staged files copied to a replacement download's id by an enqueue that has not been stored yet. */
+    private val copiedProgressFiles = mutableListOf<File>()
 
     @Volatile
     private var isTerminating = false
@@ -94,6 +96,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             }
         }
         reservedFiles.clear()
+        copiedProgressFiles.clear()
         try {
             enqueueBatch(requests, downloadInfos, existingUpdates, results)
         } catch (e: Exception) {
@@ -132,6 +135,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             results.addAll(fetchDatabaseManagerWrapper.insert(downloadInfos))
             // The reserved files now belong to inserted downloads.
             reservedFiles.clear()
+            copiedProgressFiles.clear()
         }
         if (existingUpdates.isNotEmpty()) {
             fetchDatabaseManagerWrapper.update(existingUpdates)
@@ -148,6 +152,41 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             }
         }
         reservedFiles.clear()
+        copiedProgressFiles.forEach { it.delete() }
+        copiedProgressFiles.clear()
+    }
+
+    /**
+     * Carries the saved progress of [old] over to [new], which replaces it for the same file, and returns
+     * whether it did. Progress made against one url is only valid for another when both name the same
+     * resource: same scheme, host and path (signed query parameters may be renewed) and a strong ETag that
+     * the resume request can validate with If-Range. Slice and staged files are named after the download
+     * id, so they are copied to the new id; [copied] collects them for cleanup if storing [new] fails.
+     */
+    private fun inheritProgress(old: DownloadInfo, new: DownloadInfo, copied: MutableList<File>): Boolean {
+        if (old.url != new.url && old.status != Status.COMPLETED) {
+            val before = Uri.parse(old.url)
+            val after = Uri.parse(new.url)
+            if (old.entityTag == null || before.scheme != after.scheme
+                    || before.encodedAuthority != after.encodedAuthority || before.encodedPath != after.encodedPath) {
+                return false
+            }
+        }
+        new.total = old.total
+        new.downloaded = old.downloaded
+        new.entityTag = old.entityTag
+        if (old.id != new.id && new.downloaded > 0 && old.status != Status.COMPLETED) {
+            val source = File(downloadManager.getDownloadFileTempDir(old))
+            val dest = File(downloadManager.getDownloadFileTempDir(new))
+            dest.mkdirs()
+            deleteAllInFolderForId(new.id, dest.path)
+            source.listFiles()?.filter { it.name.startsWith("${old.id}.") && it.extension == "data" }?.forEach {
+                val file = File(dest, "${new.id}." + it.name.substringAfter('.'))
+                copied.add(file)
+                it.copyTo(file, overwrite = true)
+            }
+        }
+        return true
     }
 
     private fun enqueueRequests(requests: List<Request>): List<Pair<Download, Error>> {
@@ -156,6 +195,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             val downloadInfo = it.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
             downloadInfo.namespace = namespace
             reservedFiles.clear()
+            copiedProgressFiles.clear()
             try {
                 val existing = prepareDownloadInfoForEnqueue(downloadInfo)
                 if (downloadInfo.status != Status.COMPLETED) {
@@ -167,6 +207,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                     if (!existing) {
                         val downloadPair = fetchDatabaseManagerWrapper.insert(downloadInfo)
                         reservedFiles.clear()
+                        copiedProgressFiles.clear()
                         logger.d("Enqueued download ${downloadPair.first}")
                         results.add(Pair(downloadPair.first, Error.NONE))
                         startPriorityQueueIfNotStarted()
@@ -245,17 +286,24 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             EnqueueAction.UPDATE_ACCORDINGLY -> {
                 if (existingDownload != null && existingDownload.id != downloadInfo.id) {
                     // Same file, different url. Download ids are derived from url + file, so updating would
-                    // match no row. Replace the old entry and start the new url from scratch, keeping the file.
+                    // match no row. Replace the old entry, keeping the file. The new url starts from scratch
+                    // unless it is the same resource with a renewed query (see inheritProgress).
+                    val inherited = existingDownload.status != Status.COMPLETED
+                            && hasDownloadBytes(storageResolver, existingDownload)
+                            && inheritProgress(existingDownload, downloadInfo, copiedProgressFiles)
                     fetchDatabaseManagerWrapper.delete(existingDownload)
                     fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(existingDownload)
                     notifyReplaced(existingDownload)
-                    downloadInfo.downloaded = 0L
-                    downloadInfo.total = -1L
+                    if (!inherited) {
+                        downloadInfo.downloaded = 0L
+                        downloadInfo.total = -1L
+                    }
                     downloadInfo.error = defaultNoError
                     false
                 } else if (existingDownload != null) {
                     downloadInfo.downloaded = existingDownload.downloaded
                     downloadInfo.total = existingDownload.total
+                    downloadInfo.entityTag = existingDownload.entityTag
                     downloadInfo.error = existingDownload.error
                     downloadInfo.status = existingDownload.status
                     if (downloadInfo.status != Status.COMPLETED) {
@@ -608,8 +656,10 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             if (newRequest.file == oldDownloadInfo.file) {
                 val newDownloadInfo = newRequest.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
                 newDownloadInfo.namespace = namespace
-                newDownloadInfo.downloaded = oldDownloadInfo.downloaded
-                newDownloadInfo.total = oldDownloadInfo.total
+                if (newDownloadInfo.id != requestId && fetchDatabaseManagerWrapper.get(newDownloadInfo.id) != null) {
+                    throw FetchException(UNIQUE_ID_DATABASE)
+                }
+                val copied = mutableListOf<File>()
                 if (oldDownloadInfo.status == Status.DOWNLOADING) {
                     newDownloadInfo.status = Status.QUEUED
                     newDownloadInfo.error = defaultNoError
@@ -619,14 +669,26 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
                 }
                 // Keep the download's place in the queue.
                 newDownloadInfo.created = oldDownloadInfo.created
-                fetchDatabaseManagerWrapper.delete(oldDownloadInfo)
+                // Progress only carries over to a url that names the same resource. Resuming another
+                // resource at the old offset mixed two files into one.
+                val inherited = hasDownloadBytes(storageResolver, oldDownloadInfo)
+                        && inheritProgress(oldDownloadInfo, newDownloadInfo, copied)
+                if (!inherited && newDownloadInfo.status == Status.COMPLETED) {
+                    newDownloadInfo.status = if (newDownloadInfo.downloadOnEnqueue) Status.QUEUED else Status.ADDED
+                    newDownloadInfo.error = defaultNoError
+                }
+                try {
+                    fetchDatabaseManagerWrapper.storeEnqueued(listOf(oldDownloadInfo), listOf(newDownloadInfo))
+                } catch (failure: Exception) {
+                    copied.forEach { it.delete() }
+                    throw failure
+                }
                 if (newDownloadInfo.id != oldDownloadInfo.id) {
-                    // A new url gives a new id, and parallel slice files are named after the id. Nothing would
-                    // ever read or delete the old ones.
+                    // A new url gives a new id, and slice and staged files are named after the id. Nothing
+                    // would ever read or delete the old ones.
                     fetchDatabaseManagerWrapper.delegate?.deleteTempFilesForDownload(oldDownloadInfo)
                 }
                 listenerCoordinator.mainListener.onDeleted(oldDownloadInfo)
-                fetchDatabaseManagerWrapper.insert(newDownloadInfo)
                 startPriorityQueueIfNotStarted()
                 return Pair(newDownloadInfo, true)
             } else {
@@ -745,7 +807,7 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
         val download = fetchDatabaseManagerWrapper.get(id)
         return if (download != null) {
             val fileTempDir = downloadManager.getDownloadFileTempDir(download)
-            val fileSliceInfo = getFileSliceInfo(getPreviousSliceCount(download.id, fileTempDir), download.total)
+            val fileSliceInfo = savedSliceLayout(download.id, fileTempDir, download.total) ?: FileSliceInfo(1, download.total)
             when {
                 download.total < 1 -> listOf()
                 fileSliceInfo.slicingCount < 2 -> {

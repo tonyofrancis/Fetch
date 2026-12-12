@@ -66,99 +66,64 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
             return downloadInfo
         }
 
-    /**
-     * The app switched this download from the parallel downloader to this one. A parallel download writes
-     * its slices at their own offsets, so the bytes on disk are not one run from the start of the file, and
-     * resuming at their sum produced a corrupt file. Start again, and remove the slice bookkeeping.
-     */
-    private fun dropParallelDownloadProgress() {
-        try {
-            val tempDir = storageResolver.getDirectoryForFileDownloaderTypeParallel(getRequestForDownload(initialDownload))
-            val sliceCount = getPreviousSliceCount(initialDownload.id, tempDir)
-            if (sliceCount > 0) {
-                if (sliceCount > 1 && downloaded > 0) {
-                    logger.d("FileDownloader restarting $initialDownload, it was started by the parallel downloader")
-                    downloaded = 0
-                }
-                deleteAllInFolderForId(initialDownload.id, tempDir)
-            }
-        } catch (e: Exception) {
-            logger.e("FileDownloader", e)
-        }
-    }
+    private val destination by lazy { DownloadDestination(downloadInfo, storageResolver, networkInfoProvider.context) }
 
     override fun run() {
-        var outputResourceWrapper: OutputResourceWrapper? = null
         var input: BufferedInputStream? = null
         var response: Downloader.Response? = null
         try {
-            downloaded = initialDownload.downloaded
             total = initialDownload.total
-            dropParallelDownloadProgress()
+            // A previous attempt may have failed verification after receiving every byte.
+            downloaded = if (total > 0 && initialDownload.downloaded >= total) 0 else initialDownload.downloaded
             downloadInfo.downloaded = downloaded
             downloadInfo.total = total
             if (!interrupted && !terminated) {
-                var request = getRequest()
+                val canResume = destination.open(hashCheckingEnabled, delegate)
+                val tempDir = storageResolver.getDirectoryForFileDownloaderTypeParallel(getRequestForDownload(downloadInfo))
+                val previous = savedSliceLayout(downloadInfo.id, tempDir, total)
+                if (previous != null) {
+                    // A parallel byte count includes disjoint slices. Only slice one is contiguous.
+                    downloaded = minOf(downloaded, previous.bytesPerFileSlice,
+                            getSavedDownloadedInfo(downloadInfo.id, 1, tempDir))
+                }
+                if (!canResume) downloaded = 0 else downloaded = minOf(downloaded, destination.length)
+                var request = getRequestForDownload(downloadInfo, rangeStart = downloaded)
                 response = downloader.execute(request, interruptMonitor)
-                // contentLength is the file's size when Content-Range states it. Otherwise it is the number of
-                // bytes still to come, and comparing that to the saved total restarted every resume from zero.
-                val remoteTotal = if (response == null || getContentRangeTotal(response.responseHeaders) != -1L) {
-                    response?.contentLength ?: -1L
-                } else {
-                    downloaded + response.contentLength
-                }
-                if (response != null && response.code == HttpURLConnection.HTTP_PARTIAL && downloaded > 0
-                        && initialDownload.total > 0 && response.contentLength > 0
-                        && remoteTotal != initialDownload.total && !interrupted && !terminated) {
-                    // The remote file changed size since the saved progress was made. Appending the rest of the
-                    // new file to the start of the old one produced a corrupt file, so download it again.
-                    logger.d("FileDownloader remote size changed from ${initialDownload.total} to $remoteTotal, restarting $download")
+                if (response != null && downloaded > 0 && !interrupted && !terminated
+                        && (remoteSizeChanged(response) || response.code == HTTP_RANGE_NOT_SATISFIABLE)) {
+                    // The remote file is no longer the one the saved bytes came from: it changed size, or the
+                    // saved offset is past its end (every retry then got the same 416). Appending the rest of
+                    // the new file to the start of the old one produced a corrupt file, so download it again.
+                    logger.d("FileDownloader remote file changed, restarting $download")
                     downloader.disconnect(response)
                     downloaded = 0
-                    request = getRequest()
+                    request = getRequestForDownload(downloadInfo, rangeStart = 0)
                     response = downloader.execute(request, interruptMonitor)
-                }
-                if (response != null && response.code == HTTP_RANGE_NOT_SATISFIABLE && hashCheckingEnabled
-                        && downloaded > 0 && downloaded >= initialDownload.total && !interrupted && !terminated) {
-                    // Every byte is already on disk (e.g. the app died before the download was marked complete),
-                    // but a 416 carries no hash to check them against. Download the file again so it can be
-                    // verified, instead of failing a download that is probably fine.
-                    logger.d("FileDownloader re-downloading $download to verify its hash")
-                    downloader.disconnect(response)
-                    downloaded = 0
-                    request = getRequest()
-                    response = downloader.execute(request, interruptMonitor)
-                }
-                if (response != null && response.code == HTTP_RANGE_NOT_SATISFIABLE && downloaded > 0
-                        && (initialDownload.total <= 0 || downloaded < initialDownload.total)
-                        && !interrupted && !terminated) {
-                    // The saved offset is past the end of the remote file, which was replaced by a shorter one.
-                    // Every retry got the same 416, so the download failed until it was deleted. Start again.
-                    logger.d("FileDownloader saved offset is beyond the remote file, restarting $download")
-                    downloader.disconnect(response)
-                    downloaded = 0
-                    request = getRequest()
-                    response = downloader.execute(request, interruptMonitor)
-                }
-                if (response != null) {
-                    setIsTotalUnknown(response)
                 }
                 val isResponseSuccessful = response?.isSuccessful ?: false
                 if (!interrupted && !terminated && response != null && isResponseSuccessful) {
                     responseSuccessful = true
                     // Only a 206 continues from the saved offset. Any other success code sends the whole body
                     // from byte 0, so the counter must restart too or it won't match the bytes on disk.
-                    downloaded = if (response.code == HttpURLConnection.HTTP_PARTIAL) {
-                        downloaded
-                    } else {
-                        0L
+                    if (response.code != HttpURLConnection.HTTP_PARTIAL) {
+                        downloaded = 0L
                     }
-                    val hasContentRangeTotal = getContentRangeTotal(response.responseHeaders) != -1L
-                    total = if (response.code == HttpURLConnection.HTTP_PARTIAL && !hasContentRangeTotal && response.contentLength > -1L) {
-                        downloaded + response.contentLength
-                    } else {
-                        response.contentLength
+                    val tag = response.strongEntityTag()
+                    if (downloaded > 0 && downloadInfo.entityTag != null && tag != null && tag != downloadInfo.entityTag) {
+                        throw FetchException(RESPONSE_NOT_SUCCESSFUL)
                     }
+                    downloadInfo.entityTag = tag ?: downloadInfo.entityTag.takeIf { downloaded > 0 }
+                    val rangeTotal = getContentRangeTotal(response.responseHeaders)
+                    total = when {
+                        response.code != HttpURLConnection.HTTP_PARTIAL -> response.contentLength
+                        rangeTotal >= 0 -> rangeTotal
+                        initialDownload.total > 0 && (response.contentLength == initialDownload.total ||
+                                response.contentLength == initialDownload.total - downloaded) -> initialDownload.total
+                        getHeaderValue(response.responseHeaders, "Content-Length") != null && response.contentLength >= 0 ->
+                            downloaded + response.contentLength
+                        else -> response.contentLength // 3.4.1 custom downloaders report the full resource size.
+                    }
+                    totalUnknown = total < 0
                     val seekPosition = if (response.code == HttpURLConnection.HTTP_PARTIAL) {
                         logger.d("FileDownloader resuming Download $download")
                         downloaded
@@ -168,13 +133,8 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                     }
                     downloadInfo.downloaded = downloaded
                     downloadInfo.total = total
-                    if (!storageResolver.fileExists(request.file)) {
-                        storageResolver.createFile(request.file, initialDownload.enqueueAction == EnqueueAction.INCREMENT_FILE_NAME)
-                    }
-                    if (preAllocateFileOnCreation) {
-                        storageResolver.preAllocateFile(request.file, downloadInfo.total)
-                    }
-                    outputResourceWrapper = storageResolver.getRequestOutputResourceWrapper(request)
+                    if (preAllocateFileOnCreation && downloaded == 0L) destination.preAllocate(total)
+                    val outputResourceWrapper = destination.writer
                     outputResourceWrapper.setWriteOffset(seekPosition)
                     if (!interrupted && !terminated) {
                         val bufferSize = downloader.getRequestBufferSize(request)
@@ -191,6 +151,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                                     download = downloadInfo,
                                     downloadBlocks = listOf(downloadBlock),
                                     totalBlocks = totalDownloadBlocks)
+                            if (previous != null) clearSavedSlices(downloadInfo.id, tempDir)
                             delegate?.onDownloadBlockUpdated(downloadInfo, downloadBlock, totalDownloadBlocks)
                         }
                         writeToOutput(input, outputResourceWrapper, bufferSize)
@@ -215,16 +176,10 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                     // download fails (or auto-retries) instead of staying DOWNLOADING with no worker.
                     throw FetchException(DOWNLOAD_INCOMPLETE)
                 }
-            } else if (isDownloadComplete() && response != null) {
-                if (hashCheckingEnabled && !response.isSuccessful) {
-                    // Nothing was received to verify (e.g. a 416 because the bytes were already on disk), and a
-                    // non-2xx response carries no hash. Accepting it turned an earlier hash failure into COMPLETED.
-                    restartFromScratchOnNextAttempt()
-                    throw FetchException(INVALID_CONTENT_HASH)
-                }
-                // Drop bytes left over from an older, longer file at the same path.
-                outputResourceWrapper?.truncate(downloaded)
+            } else if (!interrupted && !terminated && isDownloadComplete() && response != null) {
+                destination.finish(downloaded, delegate)
                 verifyDownloadCompletion(response)
+                if (!interrupted && !terminated) destination.discardStage()
             }
         } catch (e: Exception) {
             if (!interrupted && !terminated) {
@@ -277,11 +232,29 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 }
             }
             try {
-                outputResourceWrapper?.close()
+                destination.close()
             } catch (e: Exception) {
                 logger.e("FileDownloader", e)
             }
             terminated = true
+        }
+    }
+
+    /**
+     * True when a 206 answers a resume with a different file size than the saved progress was made against.
+     * Without a Content-Range total, contentLength is the whole file for some downloaders and the bytes
+     * still to come for others, so the size only counts as changed when it matches neither.
+     */
+    private fun remoteSizeChanged(response: Downloader.Response): Boolean {
+        if (response.code != HttpURLConnection.HTTP_PARTIAL || initialDownload.total <= 0) {
+            return false
+        }
+        val rangeTotal = getContentRangeTotal(response.responseHeaders)
+        return if (rangeTotal >= 0) {
+            rangeTotal != initialDownload.total
+        } else {
+            response.contentLength > 0 && response.contentLength != initialDownload.total
+                    && response.contentLength != initialDownload.total - downloaded
         }
     }
 
@@ -294,17 +267,11 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
     }
 
     private fun isDownloadComplete(): Boolean {
-        return ((downloaded > 0 && total > 0) || (responseSuccessful && total == 0L && downloaded == 0L) || totalUnknown) && (downloaded >= total)
-    }
-
-    private fun setIsTotalUnknown(response: Downloader.Response) {
-        if (response.isSuccessful && response.contentLength == -1L) {
-            totalUnknown = true
-        }
+        return responseSuccessful && (totalUnknown || downloaded == total)
     }
 
     private fun writeToOutput(input: BufferedInputStream,
-                              outputResourceWrapper: OutputResourceWrapper?,
+                              outputResourceWrapper: OutputResourceWrapper,
                               bufferSize: Int) {
         var reportingStopTime: Long
         var downloadSpeedStopTime: Long
@@ -314,7 +281,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
         var downloadSpeedStartTime = System.nanoTime()
         var read = input.read(buffer, 0, bufferSize)
         while (!interrupted && !terminated && read != -1) {
-            outputResourceWrapper?.write(buffer, 0, read)
+            outputResourceWrapper.write(buffer, 0, read)
             if (!terminated && !interrupted) {
                 downloaded += read
                 downloadInfo.downloaded = downloaded
@@ -361,7 +328,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 read = input.read(buffer, 0, bufferSize)
             }
         }
-        outputResourceWrapper?.flush()
+        outputResourceWrapper.flush()
     }
 
     private fun verifyDownloadCompletion(response: Downloader.Response) {
@@ -372,6 +339,7 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
             downloadBlock.downloadedBytes = downloaded
             downloadBlock.endByte = total
             if (hashCheckingEnabled) {
+                destination.prepareVerification(response.request)
                 if (downloader.verifyContentHash(response.request, response.hash)) {
                     if (!terminated && !interrupted) {
                         delegate?.saveDownloadProgress(downloadInfo)
@@ -411,24 +379,6 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 }
             }
         }
-    }
-
-    private fun getRequest(): Downloader.ServerRequest {
-        val headers = initialDownload.headers.toMutableMap()
-        headers["Range"] = "bytes=$downloaded-"
-        return Downloader.ServerRequest(
-                id = initialDownload.id,
-                url = initialDownload.url,
-                headers = headers,
-                file = initialDownload.file,
-                fileUri = getFileUri(initialDownload.file),
-                tag = initialDownload.tag,
-                identifier = initialDownload.identifier,
-                requestMethod = GET_REQUEST_METHOD,
-                extras = initialDownload.extras,
-                redirected = false,
-                redirectUrl = "",
-                segment = 1)
     }
 
     private fun getAverageDownloadedBytesPerSecond(): Long {

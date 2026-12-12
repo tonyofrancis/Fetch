@@ -22,6 +22,15 @@ abstract class OutputResourceWrapper : Closeable {
     @Throws(IOException::class)
     abstract fun setWriteOffset(offset: Long)
 
+    /** False when opening this writer can discard bytes from an earlier attempt. */
+    open val preservesExistingBytes: Boolean get() = true
+
+    /** Current size when the writer can inspect it. */
+    open val length: Long get() = Long.MAX_VALUE
+
+    /** True for writers that can shorten a previously opened destination. */
+    open val supportsTruncation: Boolean get() = false
+
     /** Flush resource buffer*/
     @Throws(IOException::class)
     abstract fun flush()

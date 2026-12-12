@@ -191,7 +191,7 @@ open class OkHttpDownloader @JvmOverloads constructor(
     }
 
     override fun verifyContentHash(request: Downloader.ServerRequest, hash: String): Boolean {
-        return contentHashMatchesFile(request.file, hash)
+        return contentHashMatches(request, hash)
     }
 
     override fun onServerResponse(request: Downloader.ServerRequest, response: Downloader.Response) {

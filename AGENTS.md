@@ -9,7 +9,7 @@ Fetch is a file download manager library for Android, written in Kotlin. It supp
 concurrency limits, parallel (multi-connection) downloads, groups, notifications, network-type rules, auto-retry, and a
 local peer-to-peer file server. It is published through JitPack under `com.github.tonyofrancis`.
 
-- Default branch: `v3.0x` (AndroidX line). Current `library_version` is `3.5.0` (code `85`) in `versions.gradle`.
+- Default branch: `v3.0x` (AndroidX line). Current `library_version` is `3.5.1` (code `86`) in `versions.gradle`.
 - Package roots: `com.tonyodev.fetch2*`, `com.tonyodev.fetchmigrator`, `com.tonyodev.fetchapp` (sample).
 - License: Apache 2.0.
 
@@ -153,8 +153,8 @@ Consequences:
 | `fetch/FetchHandler*.kt` | Core operations run on the background thread |
 | `fetch/ListenerCoordinator.kt` | Listener registry and fan-out, group listeners, notification hooks |
 | `fetch/LiveSettings.kt` | Per-namespace runtime flags (for example first-run DB sanitize) |
-| `database/` | Room `DownloadDatabase` (version **7**), `DownloadDao`, `DownloadInfo`, `Converter`, manager + wrapper |
-| `database/migration/` | `MigrationOneToTwo` … `MigrationSixToSeven` |
+| `database/` | Room `DownloadDatabase` (version **8**), `DownloadDao`, `DownloadInfo`, `Converter`, manager + wrapper |
+| `database/migration/` | `MigrationOneToTwo` … `MigrationSevenToEight` |
 | `downloader/` | `DownloadManager*`, `FileDownloader`, sequential and parallel implementations |
 | `helper/` | `PriorityListProcessor*` (scheduler), `DownloadInfoUpdater`, `FileDownloaderDelegate` |
 | `provider/` | `DownloadProvider`, `GroupInfoProvider`, `NetworkInfoProvider` (ConnectivityManager callbacks) |
@@ -246,6 +246,13 @@ Run `./gradlew testDebugUnitTest` before proposing any change. It needs no devic
 - Renaming a completed download goes through `StorageResolver.renameFileAndGetNewPath`, not `renameFile`: SAF
   providers choose the new document uri, so the download's id and file are rebuilt from the returned value.
   Custom resolvers that only implement `renameFile` still work through the interface default.
+- Both file downloaders write through `downloader/DownloadDestination`. It decides whether saved bytes can be
+  resumed, stages output in the temp folder (`<id>.output.data`) when the real output cannot keep or trim
+  existing bytes, and publishes it in `finish()`. Don't empty the temp folder for an id while a download is
+  running; use `clearSavedSlices` for slice bookkeeping. Resume requests carry the saved strong ETag as
+  `If-Range` (`getRequestForDownload`).
+- Instrumented tests in `fetch2/src/androidTest/.../DownloadRegressionTest.kt` cover SAF documents and custom
+  storage for that code. They need a device; the unit suite only covers it through `ResumeCompatibilityTest`.
 - `FileDownloaderDelegate` does every "not interrupted? then write" step under a lock, and setting `interrupted`
   takes the same lock. That is what lets pause/cancel write PAUSED/CANCELLED right after interrupting a worker
   without the worker overwriting it. Keep new delegate writes inside `ifNotInterrupted { }`.

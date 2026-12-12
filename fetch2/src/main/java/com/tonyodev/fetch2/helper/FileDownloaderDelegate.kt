@@ -33,6 +33,13 @@ class FileDownloaderDelegate(private val downloadInfoUpdater: DownloadInfoUpdate
             }
         }
 
+    /** Records that the download now writes to [path] (the resolver picked another name for its file). */
+    internal fun claimDestination(info: DownloadInfo, path: String) {
+        ifNotInterrupted {
+            downloadInfoUpdater.claimDestination(info, path)
+        }
+    }
+
     private inline fun ifNotInterrupted(action: () -> Unit) {
         synchronized(lock) {
             if (!interruptedFlag) {

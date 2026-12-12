@@ -174,7 +174,7 @@ open class FetchFileServerDownloader @JvmOverloads constructor(
     override fun getRequestFileDownloaderType(request: Downloader.ServerRequest, supportedFileDownloaderTypes: Set<Downloader.FileDownloaderType>) = fileDownloaderType
 
     override fun verifyContentHash(request: Downloader.ServerRequest, hash: String): Boolean {
-        return contentHashMatchesFile(request.file, hash)
+        return contentHashMatches(request, hash)
     }
 
     override fun getContentHash(responseHeaders: MutableMap<String, List<String>>): String {

@@ -108,24 +108,29 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
         synchronized(lock) {
             throwExceptionIfClosed()
             handlerWrapper.post {
-                try {
-                    val enqueueBatch = fetchHandler.enqueueBatch(requests)
+                val results = try {
+                    val enqueued = fetchHandler.enqueueBatch(requests)
                     // Listeners, observers and group info get the same events as a single enqueue. Without
                     // them a batch showed up in the UI only when its downloads later changed state.
-                    enqueueBatch.forEach { notifyEnqueued(it.first) }
-                    uiHandler.post {
-                        func?.call(enqueueBatch)
-                    }
+                    enqueued.forEach { notifyEnqueued(it.first) }
+                    enqueued
                 } catch (e: Exception) {
-                    logger.e("Failed to enqueue list $requests", e)
+                    logger.e("Failed to enqueue batch", e)
                     val error = getErrorFromMessage(e.message)
                     error.throwable = e
                     if (func2 != null) {
-                        uiHandler.post {
-                            func2.call(error)
-                        }
+                        uiHandler.post { func2.call(error) }
+                        return@post
+                    }
+                    // No error callback: report every request as failed, with the error on its DownloadInfo.
+                    requests.map { request ->
+                        val info = request.toDownloadInfo(DownloadInfo())
+                        info.namespace = namespace
+                        info.error = error
+                        Pair(info, false)
                     }
                 }
+                uiHandler.post { func?.call(results) }
             }
         }
     }
@@ -1302,7 +1307,7 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
     }
 
     override fun awaitFinishOrTimeout(allowTimeInMilliseconds: Long) {
-        com.tonyodev.fetch2.util.awaitFinishOrTimeout(allowTimeInMilliseconds, fetchHandler)
+        com.tonyodev.fetch2.util.awaitFinishOrTimeout(allowTimeInMilliseconds, fetchHandler, handlerWrapper)
     }
 
     override fun awaitFinish() {

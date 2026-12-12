@@ -1,3 +1,36 @@
+Androidx version 3.5.1
+Resume and storage compatibility (merged from the resume-storage-compatibility work)
+1. Database version 8: downloads store the server's strong ETag in a new nullable column. Version 7 databases
+   are migrated when Fetch opens them.
+2. A resumed download sends the saved ETag as If-Range, so a remote file that changed is downloaded again even
+   when its size is the same. A changed size or a saved offset past the end of the file also restarts it.
+3. The downloaders write through a single destination that keeps the saved offsets and the bytes they refer to
+   together. When the output cannot keep existing bytes or be shortened (a content:// document that grants only
+   "w", or a custom OutputResourceWrapper), bytes are staged in the temp folder and published when the
+   download completes.
+4. OutputResourceWrapper has new optional members: preservesExistingBytes, length and supportsTruncation.
+   The new optional ReadableStorageResolver interface lets a custom resolver supply the bytes for hash checks
+   and for resuming older downloads.
+5. Hash checks read the bytes Fetch actually stored, including content:// documents and staged output. A
+   document that cannot be read now fails the check (it used to pass unchecked).
+6. A download whose byte count already equals its total is downloaded again on the next attempt, so it is
+   verified and completed through the normal path.
+7. A parallel download continued by the sequential downloader keeps the contiguous bytes of its first slice
+   (3.5.0 restarted it). Parallel progress saved by 3.4.1 resumes with its original slice boundaries.
+8. updateRequest and EnqueueAction.UPDATE_ACCORDINGLY with a new url keep the saved progress only when the url
+   names the same resource (same scheme, host and path) and an ETag is saved to validate the resume. Any other
+   url change starts again. Behaviour change: updateRequest used to keep the byte count for any url.
+9. updateRequest replaces the old row and stores the new one in one transaction.
+10. FetchFileServer (fetchlocal://) downloads start without internet only when the network type is ALL. A
+    download restricted to Wi-Fi or unmetered networks waits for that network.
+11. awaitFinish and awaitFinishOrTimeout also wait for work already posted to Fetch (an enqueue that has not
+    run yet), and use a monotonic clock.
+12. Closing the database no longer closes the connection underneath Room's own shutdown.
+13. Fetch.enqueueBatch without an error callback reports a failed batch through the result callback: every
+    result is false and its DownloadInfo carries the error.
+14. Not taken from that work: its removal of the downloaders' redirect handling and its rewrite of the enqueue
+    path. The 3.5.0 behaviour for both is kept.
+
 Androidx version 3.5.0
 Toolchain and dependencies
 1. Gradle 9.9.3, Android Gradle Plugin 9.5.3 (built-in Kotlin), Kotlin 2.4.21, KSP 2.3.14. Needs JDK 17+ to build (verified with JDK 25).
