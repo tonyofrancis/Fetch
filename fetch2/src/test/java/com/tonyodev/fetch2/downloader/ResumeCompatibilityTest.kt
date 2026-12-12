@@ -13,7 +13,10 @@ import com.tonyodev.fetch2.Status
 import com.tonyodev.fetch2.newDatabaseManager
 import com.tonyodev.fetch2.onBackground
 import com.tonyodev.fetch2.randomBytes
+import com.tonyodev.fetch2.util.stagedOutput
+import com.tonyodev.fetch2core.DefaultStorageResolver
 import com.tonyodev.fetch2core.Downloader
+import com.tonyodev.fetch2core.OutputResourceWrapper
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -47,6 +50,8 @@ class ResumeCompatibilityTest {
 
     /** Serves [content] with a strong ETag and honours Range and If-Range like a standards-following server. */
     private class EntityDispatcher(@Volatile var content: ByteArray, @Volatile var tag: String) : Dispatcher() {
+        /** Answers a range request with 206 whatever If-Range says, like a server that does not implement it. */
+        @Volatile var ignoreIfRange = false
         /** "path | Range | If-Range" for every request, in order. */
         val requests: MutableList<String> = Collections.synchronizedList(mutableListOf<String>())
 
@@ -56,7 +61,7 @@ class ResumeCompatibilityTest {
             val ifRange = request.getHeader("If-Range")
             requests.add("${request.path} | $range | $ifRange")
             val start = range?.removePrefix("bytes=")?.substringBefore("-")?.toLongOrNull() ?: 0L
-            val response = if (start > 0 && start < content.size && (ifRange == null || ifRange == tag)) {
+            val response = if (start > 0 && start < content.size && (ignoreIfRange || ifRange == null || ifRange == tag)) {
                 MockResponse().setResponseCode(206)
                     .setHeader("Content-Range", "bytes $start-${content.size - 1}/${content.size}")
                     .setBody(Buffer().write(content, start.toInt(), (content.size - start).toInt()))
@@ -125,6 +130,58 @@ class ResumeCompatibilityTest {
         assertEquals(Status.COMPLETED, h.awaitStatus(request.id, Status.COMPLETED, Status.FAILED).status)
         assertArrayEquals(replacement, File(request.file).readBytes())
         assertTrue("requests=${dispatcher.requests}", dispatcher.requests.last().endsWith("| \"v1\""))
+    }
+
+    /**
+     * Regression: a server that ignores If-Range answered the resume with a 206 carrying the new ETag. The
+     * download failed with RESPONSE_NOT_SUCCESSFUL and every retry repeated the same request.
+     */
+    @Test
+    fun resumeRestartsWhenTheServerIgnoresIfRange() {
+        val replacement = randomBytes(400_000, seed = 56)
+        val dispatcher = EntityDispatcher(randomBytes(400_000, seed = 55), "\"v1\"").apply { ignoreIfRange = true }
+        val h = start(dispatcher)
+        val request = h.enqueue(Request(server.url("/ignores-if-range").toString(), h.file("ignores.bin")))
+        h.pauseAfterSomeProgress(request.id)
+
+        dispatcher.content = replacement
+        dispatcher.tag = "\"v2\""
+        h.fetch.resume(request.id)
+
+        assertEquals(Status.COMPLETED, h.awaitStatus(request.id, Status.COMPLETED, Status.FAILED).status)
+        assertArrayEquals(replacement, File(request.file).readBytes())
+    }
+
+    /**
+     * Regression: an OutputResourceWrapper written before 3.5.1 does not override supportsTruncation, so every
+     * download through a custom StorageResolver was staged in the temp folder and copied to its file at the end.
+     */
+    @Test
+    fun customOutputWrapperIsWrittenDirectlyAndResumes() {
+        val content = randomBytes(400_000, seed = 57)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val resolver = object : DefaultStorageResolver(context, File(context.cacheDir, "custom-${System.nanoTime()}").path) {
+            override fun getRequestOutputResourceWrapper(request: Downloader.ServerRequest): OutputResourceWrapper {
+                val out = java.io.RandomAccessFile(request.file, "rw")
+                return object : OutputResourceWrapper() {
+                    override fun write(byteArray: ByteArray, offSet: Int, length: Int) = out.write(byteArray, offSet, length)
+                    override fun setWriteOffset(offset: Long) = out.seek(offset)
+                    override fun flush() {}
+                    override fun close() = out.close()
+                }
+            }
+        }
+        val h = start(EntityDispatcher(content, "\"v1\"")) { setStorageResolver(resolver) }
+        val request = h.enqueue(Request(server.url("/custom-writer").toString(), h.file("custom.bin")))
+        h.pauseAfterSomeProgress(request.id)
+
+        val paused = h.get(request.id)!!
+        assertTrue("bytes go to the file itself", File(request.file).length() >= paused.downloaded)
+        assertTrue("nothing is staged", !stagedOutput(resolver, paused).exists())
+
+        h.fetch.resume(request.id)
+        assertEquals(Status.COMPLETED, h.awaitStatus(request.id, Status.COMPLETED, Status.FAILED).status)
+        assertArrayEquals(content, File(request.file).readBytes())
     }
 
     /** A resume against the unchanged file continues from the saved offset and produces the same bytes. */

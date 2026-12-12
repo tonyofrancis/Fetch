@@ -73,7 +73,7 @@ class PriorityListProcessorImpl(private val handlerWrapper: HandlerWrapper,
                         continue
                     }
                     shouldBackOff = false
-                    if (!downloadManager.contains(download.id)) downloadManager.start(download)
+                    if (canContinueToProcess() && !downloadManager.contains(download.id)) downloadManager.start(download)
                 }
                 if (shouldBackOff) {
                     increaseBackOffTime()

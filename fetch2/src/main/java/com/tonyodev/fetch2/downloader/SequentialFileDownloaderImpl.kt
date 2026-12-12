@@ -73,8 +73,15 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
         var response: Downloader.Response? = null
         try {
             total = initialDownload.total
-            // A previous attempt may have failed verification after receiving every byte.
-            downloaded = if (total > 0 && initialDownload.downloaded >= total) 0 else initialDownload.downloaded
+            // Every byte was received but the download was never completed (the process died first). With
+            // hash checking the bytes are downloaded again so they can be verified. Without it the resume
+            // below asks for the bytes past the end, and the server's 416 completes the download.
+            val fullyReceived = total > 0 && initialDownload.downloaded >= total
+            downloaded = when {
+                fullyReceived && hashCheckingEnabled -> 0
+                fullyReceived -> total
+                else -> initialDownload.downloaded
+            }
             downloadInfo.downloaded = downloaded
             downloadInfo.total = total
             if (!interrupted && !terminated) {
@@ -89,14 +96,22 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
                 if (!canResume) downloaded = 0 else downloaded = minOf(downloaded, destination.length)
                 var request = getRequestForDownload(downloadInfo, rangeStart = downloaded)
                 response = downloader.execute(request, interruptMonitor)
-                if (response != null && downloaded > 0 && !interrupted && !terminated
-                        && (remoteSizeChanged(response) || response.code == HTTP_RANGE_NOT_SATISFIABLE)) {
-                    // The remote file is no longer the one the saved bytes came from: it changed size, or the
-                    // saved offset is past its end (every retry then got the same 416). Appending the rest of
-                    // the new file to the start of the old one produced a corrupt file, so download it again.
+                if (response != null && downloaded > 0 && downloaded == total && !interrupted && !terminated
+                        && response.code == HTTP_RANGE_NOT_SATISFIABLE
+                        && getContentRangeTotal(response.responseHeaders).let { it < 0 || it == total }) {
+                    // Nothing is left to send: the saved bytes are the whole file.
+                    responseSuccessful = true
+                } else if (response != null && downloaded > 0 && !interrupted && !terminated
+                        && (remoteSizeChanged(response) || remoteEntityChanged(response)
+                                || response.code == HTTP_RANGE_NOT_SATISFIABLE)) {
+                    // The remote file is no longer the one the saved bytes came from: it changed size, its
+                    // ETag changed (a server that ignores If-Range still answers 206), or the saved offset is
+                    // past its end (every retry then got the same 416). Appending the rest of the new file to
+                    // the start of the old one produced a corrupt file, so download it again.
                     logger.d("FileDownloader remote file changed, restarting $download")
                     downloader.disconnect(response)
                     downloaded = 0
+                    downloadInfo.entityTag = null
                     request = getRequestForDownload(downloadInfo, rangeStart = 0)
                     response = downloader.execute(request, interruptMonitor)
                 }
@@ -256,6 +271,13 @@ class SequentialFileDownloaderImpl(private val initialDownload: Download,
             response.contentLength > 0 && response.contentLength != initialDownload.total
                     && response.contentLength != initialDownload.total - downloaded
         }
+    }
+
+    /** True when a 206 answers a resume with a different strong ETag than the one the saved bytes came from. */
+    private fun remoteEntityChanged(response: Downloader.Response): Boolean {
+        val saved = downloadInfo.entityTag ?: return false
+        val tag = response.strongEntityTag() ?: return false
+        return response.code == HttpURLConnection.HTTP_PARTIAL && tag != saved
     }
 
     private fun restartFromScratchOnNextAttempt() {

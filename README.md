@@ -36,6 +36,18 @@ Requirements
 * Your app must compile against SDK 36 or newer (`compileSdk 36`).
 * AndroidX.
 
+What's new in 3.5.1
+-------------------
+
+Version 3.5.1 makes resuming safer. The full list is in the [CHANGELOG](CHANGELOG).
+
+* The database moves to version 8 (a new column for the server's ETag). It is migrated when Fetch opens
+  it. Going back to 3.5.0 afterwards is not supported.
+* A resumed download is checked against the saved ETag, so a remote file that changed is downloaded again.
+* `updateRequest` with a new url keeps the saved progress only when the url names the same file on the
+  same host (for example a renewed signature in the query). Any other url starts the download again.
+* With hash checking on, a `content://` document that Fetch cannot read back now fails the check.
+
 What's new in 3.5.0
 -------------------
 
@@ -97,7 +109,7 @@ Older projects that list repositories in the root `build.gradle` add it to `allp
 
 Add the Gradle dependency to your application's build.gradle file.
 ```groovy
-implementation "com.github.tonyofrancis.Fetch:fetch2:3.5.0"
+implementation "com.github.tonyofrancis.Fetch:fetch2:3.5.1"
 ```
 
 Next, get an instance of Fetch and request a download.
@@ -263,7 +275,7 @@ to use the OkHttp Downloader instead. You can create your custom downloaders
 if necessary. See the Java docs for details.
 
 ```groovy
-implementation "com.github.tonyofrancis.Fetch:fetch2okhttp:3.5.0"
+implementation "com.github.tonyofrancis.Fetch:fetch2okhttp:3.5.1"
 ```
 
 Set the OkHttp Downloader for Fetch to use.
@@ -285,7 +297,7 @@ If you would like to take advantage of RxJava2 features when using Fetch,
 add the following gradle dependency to your application's build.gradle file.
 
 ```groovy
-implementation "com.github.tonyofrancis.Fetch:fetch2rx:3.5.0"
+implementation "com.github.tonyofrancis.Fetch:fetch2rx:3.5.1"
 ```
 
 RxFetch makes it super easy to enqueue download requests and query downloads using rxJava2 functional methods.
@@ -321,7 +333,7 @@ on another device. See the sample app for more information.
 Start using FetchFileServer by adding the gradle dependency to your application's build.gradle file.
  
 ```groovy
-implementation "com.github.tonyofrancis.Fetch:fetch2fileserver:3.5.0"
+implementation "com.github.tonyofrancis.Fetch:fetch2fileserver:3.5.1"
 ```
 
 Start a FetchFileServer instance and add resource files that it can serve to connected clients.
@@ -431,7 +443,7 @@ Fetch1 Migration
 Migrate downloads from Fetch1 to Fetch2 using the migration assistant. Add the following gradle dependency to your application's build.gradle file.
 
 ```groovy
-implementation "com.github.tonyofrancis.Fetch:fetchmigrator:3.5.0"
+implementation "com.github.tonyofrancis.Fetch:fetchmigrator:3.5.1"
 ```
 
 Then run the Migrator.

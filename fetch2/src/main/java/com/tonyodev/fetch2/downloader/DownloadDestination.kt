@@ -23,7 +23,14 @@ internal class DownloadDestination(
     val length get() = writer.length
 
     private fun claimPath(path: String, delegate: FileDownloader.Delegate?) {
-        if (delegate is FileDownloaderDelegate) delegate.claimDestination(info, path) else info.file = path
+        if (delegate !is FileDownloaderDelegate) {
+            info.file = path
+        } else if (!delegate.claimDestination(info, path)) {
+            // The download was paused or removed before the new name was recorded. Nothing would ever
+            // own the file just created under it.
+            resolver.deleteFile(path)
+            throw IOException("Download was interrupted before its file was created")
+        }
     }
 
     fun open(checkHash: Boolean, delegate: FileDownloader.Delegate?): Boolean {
@@ -38,14 +45,25 @@ internal class DownloadDestination(
         val opaque = request.fileUri.scheme != "content" && !File(request.fileUri.path.orEmpty()).isFile
         val saved = stagedOutput(resolver, info)
         var reusable = info.downloaded > 0 && saved.isFile
-        if (!reusable && output.preservesExistingBytes && output.supportsTruncation &&
+        // A writer that keeps existing bytes is written directly, as before 3.5.1, whether or not it can
+        // shorten its file: staging it would store every download twice. Only bytes Fetch could not read
+        // back for a hash check are staged.
+        if (!reusable && output.preservesExistingBytes &&
                 !(checkHash && opaque && resolver !is ReadableStorageResolver)) {
             if (saved.exists() && !saved.delete()) throw IOException("Cannot clear old staged bytes")
             writer = output
             return existed
         }
 
-        // Old writers cannot shorten a file, and "w" descriptors can erase it on open.
+        if (!existed && !reusable && info.downloaded == 0L && !output.preservesExistingBytes
+                && request.fileUri.scheme == "content") {
+            // The document can be neither read nor opened for update, so it is write-only or missing.
+            // Nothing is saved yet, so opening it for writing loses nothing, and a missing document fails
+            // the download here instead of after every byte has been staged.
+            (context.contentResolver.openFileDescriptor(request.fileUri, "w")
+                    ?: throw FileNotFoundException("${request.fileUri} $FILE_NOT_FOUND")).close()
+        }
+        // "w" descriptors can erase the document on open, and unreadable destinations cannot be verified.
         // Keep resumable bytes until the whole file is ready for publication.
         val dir = saved.absoluteFile.parentFile!!
         stage = saved

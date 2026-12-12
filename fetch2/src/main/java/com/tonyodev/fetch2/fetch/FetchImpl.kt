@@ -124,7 +124,7 @@ open class FetchImpl @JvmOverloads constructor(override val namespace: String,
                     }
                     // No error callback: report every request as failed, with the error on its DownloadInfo.
                     requests.map { request ->
-                        val info = request.toDownloadInfo(DownloadInfo())
+                        val info = request.toDownloadInfo(fetchDatabaseManagerWrapper.getNewDownloadInfoInstance())
                         info.namespace = namespace
                         info.error = error
                         Pair(info, false)

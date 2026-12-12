@@ -5,16 +5,16 @@ Resume and storage compatibility (merged from the resume-storage-compatibility w
 2. A resumed download sends the saved ETag as If-Range, so a remote file that changed is downloaded again even
    when its size is the same. A changed size or a saved offset past the end of the file also restarts it.
 3. The downloaders write through a single destination that keeps the saved offsets and the bytes they refer to
-   together. When the output cannot keep existing bytes or be shortened (a content:// document that grants only
-   "w", or a custom OutputResourceWrapper), bytes are staged in the temp folder and published when the
-   download completes.
+   together. When the output cannot keep existing bytes (a content:// document that grants only "w"), or
+   hash checking is on and Fetch cannot read the destination back, bytes are staged in the temp folder and
+   published when the download completes. Other custom OutputResourceWrappers are written directly, as before.
 4. OutputResourceWrapper has new optional members: preservesExistingBytes, length and supportsTruncation.
    The new optional ReadableStorageResolver interface lets a custom resolver supply the bytes for hash checks
    and for resuming older downloads.
 5. Hash checks read the bytes Fetch actually stored, including content:// documents and staged output. A
    document that cannot be read now fails the check (it used to pass unchecked).
-6. A download whose byte count already equals its total is downloaded again on the next attempt, so it is
-   verified and completed through the normal path.
+6. A download whose byte count already equals its total is downloaded again on the next attempt when hash
+   checking is on, so it can be verified. Without hash checking it completes from the server's 416, as before.
 7. A parallel download continued by the sequential downloader keeps the contiguous bytes of its first slice
    (3.5.0 restarted it). Parallel progress saved by 3.4.1 resumes with its original slice boundaries.
 8. updateRequest and EnqueueAction.UPDATE_ACCORDINGLY with a new url keep the saved progress only when the url
@@ -28,7 +28,9 @@ Resume and storage compatibility (merged from the resume-storage-compatibility w
 12. Closing the database no longer closes the connection underneath Room's own shutdown.
 13. Fetch.enqueueBatch without an error callback reports a failed batch through the result callback: every
     result is false and its DownloadInfo carries the error.
-14. Not taken from that work: its removal of the downloaders' redirect handling and its rewrite of the enqueue
+14. A resume answered with a different ETag (a server that ignores If-Range) restarts the download. A
+    parallel download learns the file size without If-Range, so a changed file is still downloaded in slices.
+15. Not taken from that work: its removal of the downloaders' redirect handling and its rewrite of the enqueue
     path. The 3.5.0 behaviour for both is kept.
 
 Androidx version 3.5.0

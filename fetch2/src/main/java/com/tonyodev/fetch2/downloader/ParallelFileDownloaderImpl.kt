@@ -117,9 +117,9 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             val headSupported = downloader.getHeadRequestMethodSupported(getRequestForDownload(downloadInfo))
             val probeOneByte = !headSupported && downloader !is FileServerDownloader
             var openingRequest = when {
-                headSupported -> getRequestForDownload(downloadInfo, HEAD_REQUEST_METHOD)
-                probeOneByte -> getRequestForDownload(downloadInfo, rangeStart = 0, rangeEnd = 0)
-                else -> getRequestForDownload(downloadInfo)
+                headSupported -> openingRequest(HEAD_REQUEST_METHOD)
+                probeOneByte -> openingRequest(rangeEnd = 0)
+                else -> openingRequest()
             }
             openingResponse = downloader.execute(openingRequest, interruptMonitor)
             if (probeOneByte && openingResponse != null && openingResponse.code == HttpURLConnection.HTTP_PARTIAL
@@ -127,7 +127,7 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                 // "Content-Range: bytes 0-0/*" gives no file size, and Content-Length is just the 1 byte sent.
                 // Ask for the whole file to learn its size, as before.
                 downloader.disconnect(openingResponse)
-                openingRequest = getRequestForDownload(downloadInfo)
+                openingRequest = openingRequest()
                 openingResponse = downloader.execute(openingRequest, interruptMonitor)
             }
             if (openingResponse != null) {
@@ -136,6 +136,9 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
             if (!interrupted && !terminated && openingResponse?.isSuccessful == true) {
                 responseSuccessful = true
                 val tag = openingResponse.strongEntityTag()
+                // A saved tag came from an earlier opening response. If this one has another tag, or none, the
+                // saved bytes cannot be validated, so they are not resumed. Keeping the old tag instead made
+                // every retry send an If-Range the server would reject.
                 if (downloadInfo.entityTag != null && tag != downloadInfo.entityTag) canResume = false
                 downloadInfo.entityTag = tag
                 total = openingResponse.contentLength
@@ -346,6 +349,21 @@ class ParallelFileDownloaderImpl(private val initialDownload: Download,
                     logger.e("FileDownloader", e)
                 }
             }
+        }
+    }
+
+    /**
+     * The request that learns the file's size and ETag. It carries no If-Range: with a stale tag a server
+     * answers the one-byte probe with the whole file, which reads as a server that does not support ranges.
+     * The tag it returns is compared with the saved one instead.
+     */
+    private fun openingRequest(requestMethod: String = GET_REQUEST_METHOD, rangeEnd: Long = -1): Downloader.ServerRequest {
+        val saved = downloadInfo.entityTag
+        downloadInfo.entityTag = null
+        try {
+            return getRequestForDownload(downloadInfo, if (rangeEnd == -1L) -1 else 0, rangeEnd, requestMethod)
+        } finally {
+            downloadInfo.entityTag = saved
         }
     }
 
