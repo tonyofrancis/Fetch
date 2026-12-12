@@ -443,4 +443,63 @@ class AuditRegressionTest {
         assertEquals(2_048L, copy.downloadedBytesPerSecond)
         assertTrue(copy == info)
     }
+
+    /**
+     * Regression: when the downloader for a queued download could not be created, the failure was only logged.
+     * The download stayed QUEUED and was tried again forever, and the app never got an error.
+     */
+    @Test
+    fun downloadThatCannotStartFailsInsteadOfStayingQueued() {
+        val h = start(ContentDispatcher(randomBytes(10_000, seed = 31), supportsRanges = true)) {
+            setHttpDownloader(object : HttpUrlConnectionDownloader(Downloader.FileDownloaderType.SEQUENTIAL) {
+                override fun getRequestFileDownloaderType(
+                    request: Downloader.ServerRequest,
+                    supportedFileDownloaderTypes: Set<Downloader.FileDownloaderType>
+                ): Downloader.FileDownloaderType {
+                    throw IllegalStateException("cannot pick a downloader")
+                }
+            })
+        }
+        val request = h.enqueue(Request(server.url("/s").toString(), h.file("s.bin")))
+
+        val download = h.awaitStatus(request.id, Status.FAILED, Status.COMPLETED, timeoutMillis = 8_000)
+
+        assertEquals(Status.FAILED, download.status)
+    }
+
+    /**
+     * Regression (#652): a database error in the startup clean-up was thrown on Fetch's background thread.
+     * That crashed the app, and nothing called on the instance afterwards was answered.
+     */
+    @Test
+    fun databaseErrorDuringStartupDoesNotKillTheInstance() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        FetchTestHarness.setActiveWifiNetwork(context, validated = true)
+        val namespace = "startup-db-error-${System.nanoTime()}"
+        val real = com.tonyodev.fetch2.newDatabaseManager(context, namespace)
+        val failing = object : com.tonyodev.fetch2.database.FetchDatabaseManager<DownloadInfo> by real {
+            override fun sanitizeOnFirstEntry() {
+                throw android.database.sqlite.SQLiteException("no such table: requests")
+            }
+        }
+        val configuration = FetchConfiguration.Builder(context)
+            .setNamespace(namespace)
+            .setDatabaseManager(failing)
+            .enableAutoStart(false)
+            .build()
+        try {
+            val fetch = com.tonyodev.fetch2.Fetch.getInstance(configuration)
+            val downloads = AtomicReference<List<Download>>()
+            fetch.getDownloads { downloads.set(it) }
+            val deadline = System.currentTimeMillis() + 5_000
+            while (downloads.get() == null && System.currentTimeMillis() < deadline) {
+                pumpFor(50)
+            }
+            assertNotNull("the instance must still answer after a failed startup clean-up", downloads.get())
+            fetch.close()
+            pumpFor(300)
+        } finally {
+            com.tonyodev.fetch2.onBackground { if (!real.isClosed) real.close() }
+        }
+    }
 }

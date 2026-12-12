@@ -64,7 +64,14 @@ class FetchHandlerImpl @JvmOverloads constructor(private val namespace: String,
             // DefaultFetchNotificationManager makes this a no-op when it is already registered.
             fetchNotificationManager.registerBroadcastReceiver()
         }
-        fetchDatabaseManagerWrapper.sanitizeOnFirstEntry()
+        try {
+            fetchDatabaseManagerWrapper.sanitizeOnFirstEntry()
+        } catch (e: Exception) {
+            // This runs on the namespace thread with no caller to report to. Thrown from here, a database
+            // error would crash the app. The clean-up is tried again by the next instance on the namespace,
+            // and later calls report their own database errors through their callbacks.
+            logger.e("Fetch could not clean up the database on startup", e)
+        }
         // The queue is shared by every instance on this namespace. If another instance froze it, a new
         // instance must not un-freeze it; only unfreeze() does that.
         if (autoStart && !priorityListProcessor.isPaused) {

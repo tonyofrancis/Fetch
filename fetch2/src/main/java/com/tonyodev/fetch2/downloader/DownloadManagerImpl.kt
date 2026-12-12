@@ -2,6 +2,7 @@ package com.tonyodev.fetch2.downloader
 
 import com.tonyodev.fetch2.*
 import com.tonyodev.fetch2.exception.FetchException
+import com.tonyodev.fetch2.database.DownloadInfo
 import com.tonyodev.fetch2.helper.DownloadInfoUpdater
 import com.tonyodev.fetch2.helper.FileDownloaderDelegate
 import com.tonyodev.fetch2.fetch.ListenerCoordinator
@@ -96,8 +97,10 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                 } catch (_: Exception) {
 
                 }
+                var created: FileDownloader? = null
                 try {
                     val fileDownloader = getNewFileDownloaderForDownload(download)
+                    created = fileDownloader
                     val runDownload = synchronized(lock) {
                         // A cancel that arrived while the downloader was being created releases the token.
                         if (runTokens[download.id] === runToken) {
@@ -117,12 +120,34 @@ class DownloadManagerImpl(private val httpDownloader: Downloader<*, *>,
                     groupInfoProvider.clean()
                 } catch (e: Exception) {
                     logger.e("DownloadManager failed to start download $download", e)
+                    if (created == null) {
+                        reportStartFailure(download, runToken, e)
+                    }
                 } finally {
                     removeDownloadMappings(download.id, runToken)
                     priorityBackoffResetCallback?.onResetBackoffTime(namespace)
                 }
             }
             true
+        }
+    }
+
+    /**
+     * The downloader for [download] could not be created, so nothing else will report this run. Without
+     * this the download stayed QUEUED and was started again, and failed again, forever.
+     */
+    private fun reportStartFailure(download: Download, runToken: Any, exception: Exception) {
+        synchronized(lock) {
+            // A pause, cancel or delete that arrived meanwhile released the token and wrote its own status.
+            if (runTokens[download.id] !== runToken) return
+            try {
+                val error = getErrorFromThrowable(exception)
+                error.throwable = exception
+                (download as? DownloadInfo)?.error = error
+                getFileDownloaderDelegate().onError(download, error, exception)
+            } catch (e: Exception) {
+                logger.e("DownloadManager failed to report the start failure of $download", e)
+            }
         }
     }
 

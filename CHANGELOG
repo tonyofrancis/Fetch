@@ -1,3 +1,11 @@
+Unreleased (after 3.5.1)
+1. A database error during Fetch's startup clean-up is logged instead of being thrown on the background
+   thread, where it crashed the app. The clean-up runs again with the next instance on the namespace.
+2. A download whose downloader cannot be created (for example a custom Downloader or StorageResolver that
+   throws) now fails with an error, after any auto retries. It used to stay QUEUED and be tried again forever.
+3. Corrected KDoc: the default enqueue action is UPDATE_ACCORDINGLY, retry on network gain is on by default,
+   and the notification manager class is DefaultFetchNotificationManager.
+
 Androidx version 3.5.1
 Resume and storage compatibility (merged from the resume-storage-compatibility work)
 1. Database version 8: downloads store the server's strong ETag in a new nullable column. Version 7 databases
