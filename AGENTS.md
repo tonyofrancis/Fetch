@@ -9,7 +9,7 @@ Fetch is a file download manager library for Android, written in Kotlin. It supp
 concurrency limits, parallel (multi-connection) downloads, groups, notifications, network-type rules, auto-retry, and a
 local peer-to-peer file server. It is published through JitPack under `com.github.tonyofrancis`.
 
-- Default branch: `v3.1` (AndroidX line; `v3.0x` is the older 3.4.x line). Current `library_version` is `3.5.2` (code `87`) in `versions.gradle`.
+- Default branch: `v3.1` (AndroidX line; `v3.0x` is the older 3.4.x line). Current `library_version` is `3.5.3` (code `88`) in `versions.gradle`.
 - Package roots: `com.tonyodev.fetch2*`, `com.tonyodev.fetchmigrator`, `com.tonyodev.fetchapp` (sample).
 - License: Apache 2.0.
 

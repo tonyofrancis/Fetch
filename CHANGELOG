@@ -1,4 +1,4 @@
-Unreleased (after 3.5.2)
+Androidx version 3.5.3
 1. Enqueueing a completed download again over a file that exists but is empty downloads it again. It used to
    be reported as complete with a 0 byte file. This is what happens when an app deletes a finished
    document, creates it again and enqueues the same request (#553).
